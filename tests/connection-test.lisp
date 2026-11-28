@@ -186,6 +186,26 @@
                  :timeout 60)))
       (ok (= port 4243)))))
 
+#+(and sbcl unix)
+(deftest spawned-image-ignores-tty-job-control-stops
+  ;; lisp-mcp#37: the image runs in a background process group on the host's
+  ;; terminal; a tty read or a tcsetattr there (SIGTTIN / SIGTTOU) stopped the
+  ;; whole group (state T). The image starts with both ignored: a child it
+  ;; runs inherits that (perl reports IGNORE).
+  (let ((repl-protocol:*default-image-command* '("no-such-ros-5a1c" "run" "--"))
+        (process-protocol:*process-backend* (or process-protocol:*process-backend*
+                                                (process-backend-uiop:use-uiop-process-backend))))
+    (let ((port (repl-protocol:spawn-image
+                 (lambda (port-file)
+                   (list (format nil "(let ((s (with-output-to-string (o) (sb-ext:run-program \"/usr/bin/env\" (list \"perl\" \"-e\" \"print $SIG{TTOU}, $SIG{TTIN}\") :output o)))) (with-open-file (f ~S :direction :output :if-exists :supersede) (write (if (search \"IGNOREIGNORE\" s) 4244 1) :stream f)))" port-file)
+                         "(sleep 1)" "(uiop:quit 0)"))
+                 :timeout 60)))
+      (ok (= port 4244) "the image ignores SIGTTOU and SIGTTIN"))
+    (ok (not (search "IGNORE" (with-output-to-string (o)
+                                (sb-ext:run-program "/usr/bin/env" (list "perl" "-e" "print $SIG{TTOU}")
+                                                    :output o))))
+        "the spawning process does not keep them ignored")))
+
 #+sbcl
 (deftest startup-error-fails-fast
   ;; a server form that errors makes the image exit: spawn-image reports it
