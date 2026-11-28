@@ -141,9 +141,31 @@ once the server runs, its own threads handle errors (Swank/Slynk bind their
 own debugger hooks)."
   (append (list *startup-debugger-hook-form*) forms (list "(setf *debugger-hook* nil)")))
 
+(defvar *tty-stop-lock* (bt:make-lock "repl-protocol tty stops")
+  "Serializes CALL-IGNORING-TTY-STOPS: the signal dispositions are process-wide.")
+
+(defun call-ignoring-tty-stops (thunk)
+  "0.2.10 (lisp-mcp#37): call THUNK (which launches a process) with SIGTTIN and
+SIGTTOU ignored, then restore their default action. A child inherits ignored
+dispositions across exec, so a spawned image, which runs in a background
+process group on the host's terminal, gets EIO from a tty read and writes or
+sets the terminal modes instead of being stopped with its whole group (state
+T: the image and the launcher hung until killed). SBCL on Unix; elsewhere
+THUNK is just called."
+  #+(and sbcl unix)
+  (bt:with-lock-held (*tty-stop-lock*)
+    (sb-sys:enable-interrupt sb-unix:sigttin :ignore)
+    (sb-sys:enable-interrupt sb-unix:sigttou :ignore)
+    (unwind-protect (funcall thunk)
+      (sb-sys:enable-interrupt sb-unix:sigttin :default)
+      (sb-sys:enable-interrupt sb-unix:sigttou :default)))
+  #-(and sbcl unix)
+  (funcall thunk))
+
 (defun spawn-image (forms-function &key (command *default-image-command*) directory env (timeout 180))
   "Launch an image. FORMS-FUNCTION gets the port-file namestring and returns the
---eval forms (strings) that start a server writing its port there.
+--eval forms (strings) that start a server writing its port there. The image
+starts with SIGTTIN and SIGTTOU ignored (CALL-IGNORING-TTY-STOPS).
 → (values port process-handle log-path)."
   (let* ((stamp (format nil "~36R" (random (expt 36 8) (make-random-state t))))
          (dir (uiop:temporary-directory))
@@ -151,11 +173,13 @@ own debugger hooks)."
          (log-file (merge-pathnames (format nil "repl-~A.log" stamp) dir))
          (cmd (image-command command (startup-forms (funcall forms-function (namestring port-file)))))
          (process (handler-case
-                      (process-protocol:launch cmd :output log-file :error :output
-                                                   :directory directory :env env
-                                                   ;; so KILL-IMAGE reaches an image a
-                                                   ;; launcher (ros.exe) runs as its child
-                                                   :process-group (and (process-protocol:supports-p :process-group) t))
+                      (call-ignoring-tty-stops
+                       (lambda ()
+                         (process-protocol:launch cmd :output log-file :error :output
+                                                      :directory directory :env env
+                                                  ;; so KILL-IMAGE reaches an image a
+                                                  ;; launcher (ros.exe) runs as its child
+                                                      :process-group (and (process-protocol:supports-p :process-group) t))))
                     ;; SBCL's RUN-PROGRAM signals a SIMPLE-ERROR for a missing program
                     ((or process-protocol:process-error file-error simple-error) (e)
                       (error 'repl-spawn-error :message (format nil "cannot run ~{~A~^ ~}" command)
