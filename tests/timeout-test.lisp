@@ -99,17 +99,21 @@ NIL when every connect succeeded or failed otherwise."
   (with-mute-peer (port)
     (let ((conn (open-wire-connection 'wire-connection "127.0.0.1" port
                                       :write-timeout 0.5 :rpc-package "SWANK"))
-          ;; 15 MB: past any loopback socket buffers, inside the 24-bit frame length
+          ;; 15 MB forms (inside the 24-bit frame length) until a send stalls:
+          ;; Windows accepts a whole 15 MB send while its buffer is not full
           (big (make-string 15000000 :initial-element #\x)))
       (unwind-protect
            (multiple-value-bind (r secs)
-               (timed (repl-protocol::wire-send conn (list :emacs-rex big "CL-USER" t 1)))
+               (timed (loop for id from 1 to 16
+                            do (repl-protocol::wire-send conn (list :emacs-rex big "CL-USER" t id))
+                            finally (return :never-stalled)))
              (ok (typep r 'repl-connection-error) (princ-to-string r))
              (ok (typep (repl-connection-error-cause r) 'io-socket:io-write-timeout))
-             (ok (< secs 10) (format nil "~,3f s" secs))
+             (ok (< secs 20) (format nil "~,3f s" secs))
              ;; the frame is cut short: the connection is gone
              (ok (not (repl-connected-p conn)))
-             (ok (signals (wire-rex conn (list (wsym "T" "ECHO") 1)) 'repl-connection-error)))
+             (ok (signals (wire-rex conn (list (wsym "T" "ECHO") 1) :timeout 2)
+                   'repl-connection-error)))
         (wire-close conn)))))
 
 (deftest slow-evaluation-succeeds-with-defaults
