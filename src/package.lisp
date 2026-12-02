@@ -190,4 +190,6 @@
    #:project-image-command
    #:cl-repo-project-p
    #:*cl-repo-program*
-   #:*default-image-command*))
+   #:*default-image-command*
+   #:*connect-timeout*
+   #:*write-timeout*))

@@ -3,6 +3,18 @@
 (defvar *repl-timeout* 60
   "Default seconds to wait for a reply from the image.")
 
+(defvar *connect-timeout* 30
+  "Default seconds for the TCP connect to a Swank/Slynk server, or NIL (no
+bound). A connect that runs past it signals REPL-CONNECTION-ERROR whose cause
+is an IO-SOCKET:IO-CONNECT-TIMEOUT.")
+
+(defvar *write-timeout* 60
+  "Default idle write window in seconds, or NIL (no bound): a send that makes
+no progress for this long (an image that stopped reading) drops the connection
+and signals REPL-CONNECTION-ERROR whose cause is an IO-SOCKET:IO-WRITE-TIMEOUT.
+Every octet sent restarts the window, so a large form to a reading image never
+trips it.")
+
 (defclass repl-backend () ()
   (:documentation "A wire dialect (Swank, Slynk, …). Backends subclass."))
 
