@@ -37,33 +37,63 @@
                          :accessor wire-read-string-function
                          :documentation "Called with (thread tag) when the image reads *standard-input*.")))
 
-(defun open-wire-connection (class host port &rest initargs)
-  "Connect to HOST:PORT and start the reader thread. → instance of CLASS."
-  (let ((socket (loop for attempt from 1
-                      do (handler-case
-                             (return (usocket:socket-connect host port :element-type '(unsigned-byte 8)))
-                           ;; a signal (GC stop, SIGCHLD) can interrupt connect(2); usocket does not retry
-                           #+sbcl (sb-bsd-sockets:interrupted-error (e)
-                                    (when (>= attempt 5)
-                                      (error 'repl-connection-error
-                                             :message (format nil "cannot connect to ~A:~D" host port) :cause e)))
-                           (usocket:socket-error (e)
-                             (error 'repl-connection-error :message (format nil "cannot connect to ~A:~D" host port)
-                                                           :cause e))))))
-    (let ((conn (apply #'make-instance class :socket socket :host host
-                                             :stream (usocket:socket-stream socket) initargs)))
-      (setf (wire-reader-thread conn)
-            (bt2:make-thread (lambda () (reader-loop conn))
-                             :name (format nil "repl wire reader ~A:~D" host port)))
-      conn)))
+(defun connect-wire-stream (host port connect-timeout write-timeout)
+  "IO-SOCKET:DEADLINE-STREAM to HOST:PORT. No read timeout: the reader thread
+waits for events as long as the connection lives, and a request's wait for its
+reply is bounded by its own :TIMEOUT (*REPL-TIMEOUT*). Failures become
+REPL-CONNECTION-ERROR with the io-socket (or usocket resolver) condition as
+cause."
+  (handler-case
+      (io-socket:socket-connect host port :connect-timeout connect-timeout
+                                          :write-timeout write-timeout)
+    ((or io-socket:io-timeout io-socket:io-socket-error
+         usocket:socket-error usocket:ns-error)
+        (e)
+      (error 'repl-connection-error
+             :message (format nil "cannot connect to ~A:~D" host port) :cause e))))
+
+(defun open-wire-connection (class host port &rest initargs
+                             &key (connect-timeout *connect-timeout*)
+                               (write-timeout *write-timeout*)
+                             &allow-other-keys)
+  "Connect to HOST:PORT and start the reader thread. → instance of CLASS.
+CONNECT-TIMEOUT bounds the TCP connect, WRITE-TIMEOUT is the idle window of
+every send (seconds or NIL; defaults *CONNECT-TIMEOUT*, *WRITE-TIMEOUT*).
+The other INITARGS go to MAKE-INSTANCE."
+  (let* ((stream (connect-wire-stream host port connect-timeout write-timeout))
+         (conn (apply #'make-instance class
+                      :socket (io-socket:deadline-stream-socket stream)
+                      :host host :stream stream
+                      (alexandria:remove-from-plist initargs :connect-timeout :write-timeout))))
+    (setf (wire-reader-thread conn)
+          (bt2:make-thread (lambda () (reader-loop conn))
+                           :name (format nil "repl wire reader ~A:~D" host port)))
+    conn))
 
 (defun wire-send (conn form)
+  "Write FORM as one message. A write that makes no progress within the
+connection's write timeout leaves a partial frame on the wire: the connection
+is dropped and REPL-CONNECTION-ERROR is signalled with the IO-WRITE-TIMEOUT as
+cause."
   (when (wire-closed conn)
     (error 'repl-connection-error :message (or (wire-close-reason conn) "connection is closed")))
-  (bt2:with-lock-held ((wire-send-lock conn))
-    (handler-case (write-message (wire-stream conn) form)
-      (stream-error (e)
-        (error 'repl-connection-error :message "write failed" :cause e)))))
+  (let ((failure
+          (bt2:with-lock-held ((wire-send-lock conn))
+            (handler-case (progn (write-message (wire-stream conn) form) nil)
+              (io-socket:io-timeout (e)
+                (list (format nil "write timed out (no progress for ~A s): the image stopped reading"
+                              (io-socket:io-timeout-seconds e))
+                      e))
+              (stream-error (e)
+                (list "write failed" e))))))
+    (when failure
+      (destructuring-bind (message cause) failure
+        (when (typep cause 'io-socket:io-timeout)
+          ;; the frame is cut short: nothing more can be sent on this wire
+          (bt2:with-lock-held ((wire-lock conn))
+            (setf (wire-close-reason conn) (or (wire-close-reason conn) message)))
+          (wire-close conn))
+        (error 'repl-connection-error :message message :cause cause)))))
 
 (defmacro ignoring-wire-errors (&body body)
   "Run BODY; a broken connection there is not the caller's problem."
@@ -95,17 +125,30 @@
         (loop repeat 200
               while (bt2:thread-alive-p reader)
               do (sleep 0.01))))
-    (ignoring-wire-errors (usocket:socket-close (wire-socket conn))))
+    ;; abort: never wait on a flush to a peer that stopped reading
+    (ignoring-wire-errors (close (wire-stream conn) :abort t)))
   conn)
 
 ;;; Reader thread
+
+(defun await-message (conn)
+  "Wait, with no time limit, until the next message can be read. → T, or NIL
+once the connection is closed. The wait is in half-second slices that look at
+the closed flag, so WIRE-CLOSE ends it even where shutdown(2) does not wake a
+waiting reader (Windows SBCL, egao1980/io-protocol#12)."
+  (loop
+    (when (wire-closed conn)
+      (return nil))
+    (when (io-socket:wait-readable (wire-stream conn) :timeout 1/2)
+      (return t))))
 
 (defun reader-loop (conn)
   ;; Thread boundary: any failure here (closed socket, bad frame, an SBCL
   ;; fd error after WIRE-CLOSE) ends the connection and is reported to
   ;; waiters through CLOSE-REASON instead of killing the thread.
   (handler-case
-      (loop (dispatch-event conn (read-message (wire-stream conn))))
+      (loop while (await-message conn)
+            do (dispatch-event conn (read-message (wire-stream conn))))
     (error (e)
       (bt2:with-lock-held ((wire-lock conn))
         (setf (wire-closed conn) t

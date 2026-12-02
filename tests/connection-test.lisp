@@ -48,6 +48,10 @@
                         (bt2:make-thread (lambda () (sleep 0.5) (send (list :return (list :ok "late") id)))
                                          :name "fake late reply"))
                        ((string= op "SLOW") nil)
+                       ((string= op "DELAY")
+                        ;; a long evaluation: the reply comes after a few silent seconds
+                        (sleep (second form))
+                        (send (list :return (list :ok "slow done") id)))
                        ((string= op "MREPL-MODE")
                         ;; a channel thread draining its input after an abort
                         (send (list :return (list :ok (if (plusp drops) (progn (decf drops) :drop) :eval)) id)))
