@@ -114,7 +114,9 @@ cause."
   ;; selecting on can corrupt SBCL's fd handling. Idempotent.
   (unless (bt2:with-lock-held ((wire-lock conn))
             (shiftf (wire-released conn) t))
-    (ignoring-wire-errors (usocket:socket-shutdown (wire-socket conn) :io))
+    ;; wakes the reader's WAIT-READABLE on every OS (io-socket 0.3.0,
+    ;; egao1980/io-protocol#12)
+    (ignoring-wire-errors (io-socket:deadline-stream-shutdown (wire-stream conn)))
     (dolist (channel (bt2:with-lock-held ((wire-lock conn))
                        (alexandria:hash-table-values (wire-channels conn))))
       (setf (repl-channel-closed-p channel) t)
@@ -133,14 +135,11 @@ cause."
 
 (defun await-message (conn)
   "Wait, with no time limit, until the next message can be read. → T, or NIL
-once the connection is closed. The wait is in half-second slices that look at
-the closed flag, so WIRE-CLOSE ends it even where shutdown(2) does not wake a
-waiting reader (Windows SBCL, egao1980/io-protocol#12)."
-  (loop
-    (when (wire-closed conn)
-      (return nil))
-    (when (io-socket:wait-readable (wire-stream conn) :timeout 1/2)
-      (return t))))
+once the connection is closed. WIRE-CLOSE wakes the wait through
+DEADLINE-STREAM-SHUTDOWN on every OS (io-socket 0.3.0)."
+  (and (not (wire-closed conn))
+       (io-socket:wait-readable (wire-stream conn))
+       (not (wire-closed conn))))
 
 (defun reader-loop (conn)
   ;; Thread boundary: any failure here (closed socket, bad frame, an SBCL
