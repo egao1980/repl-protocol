@@ -14,13 +14,13 @@
   ((seconds :initarg :seconds :reader repl-timeout-seconds)
    (request :initarg :request :initform nil :reader repl-timeout-request))
   (:report (lambda (c s)
-             (format s "No reply from the image within ~A s~@[ for ~A~]"
+             (format s "No reply from the session within ~A s~@[ for ~A~]"
                      (repl-timeout-seconds c) (repl-timeout-request c)))))
 
 (define-condition repl-remote-error (repl-error)
   ((reason :initarg :reason :initform nil :reader repl-remote-error-reason))
   (:report (lambda (c s)
-             (format s "The image aborted the request~@[: ~A~]" (repl-remote-error-reason c)))))
+             (format s "The session aborted the request~@[: ~A~]" (repl-remote-error-reason c)))))
 
 (define-condition repl-protocol-error (repl-error)
   ((message :initarg :message :reader repl-protocol-error-message))
@@ -29,9 +29,9 @@
 
 (define-condition repl-spawn-error (repl-connection-error)
   ((log :initarg :log :initform nil :reader repl-spawn-error-log
-        :documentation "Tail of the child image's output."))
+        :documentation "Tail of the child process's output."))
   (:report (lambda (c s)
-             (format s "Could not start a Lisp image: ~A~@[~%--- image output ---~%~A~]"
+             (format s "Could not start the session: ~A~@[~%--- its output ---~%~A~]"
                      (repl-connection-error-message c) (repl-spawn-error-log c)))))
 
 (define-condition repl-not-in-debugger (repl-error) ()
