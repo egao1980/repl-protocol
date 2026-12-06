@@ -1,11 +1,17 @@
 # repl-protocol
 
-CLOS protocol for a session with a live runtime: eval, output, debugger, inspector, compiler notes, look-up, trace, threads. It started with Lisp images; since 0.4.0 the core is language-neutral and a connection reports its **capabilities**, so Python, JavaScript and shell sessions fit the same API. Nick: `stack-repl`. Third pillar of [`lisp-mcp`](https://github.com/egao1980/lisp-mcp).
+CLOS protocol for a session with a live runtime: eval, output, debugger, inspector, compiler notes, look-up, trace, threads. It started with Lisp images; since 0.4.0 the core is language-neutral and a connection reports its **capabilities**, so Python, JavaScript, shell and PowerShell sessions fit the same API. Nick: `stack-repl`. Third pillar of [`lisp-mcp`](https://github.com/egao1980/lisp-mcp).
 
 | Backend | Wire |
 |---------|------|
 | [`repl-backend-swank`](https://github.com/egao1980/repl-backend-swank) | SLIME Swank |
 | [`repl-backend-slynk`](https://github.com/egao1980/repl-backend-slynk) | Sly Slynk |
+| [`repl-backend-python`](https://github.com/egao1980/repl-backend-python) | CPython, a stdlib helper on a loopback socket |
+| [`repl-backend-shell`](https://github.com/egao1980/repl-backend-shell) | bash, zsh, sh: one long-lived shell process |
+| [`repl-backend-cdp`](https://github.com/egao1980/repl-backend-cdp) | Node.js and browser pages, Chrome DevTools Protocol |
+| [`repl-backend-powershell`](https://github.com/egao1980/repl-backend-powershell) | PowerShell 7 (5.1 without the debugger), a helper script |
+
+Measured capability matrix and a recorded run: [cl-stack-demos `harness/repl`](https://github.com/egao1980/cl-stack-demos/tree/main/harness/repl).
 
 | System | What |
 |--------|------|
@@ -43,7 +49,7 @@ CLOS protocol for a session with a live runtime: eval, output, debugger, inspect
 
   There is no socket read timeout: the reader thread waits for events as long as the connection lives, so a long evaluation is bounded only by its request's `:timeout` (and a caller that keeps waiting can wait forever). Swank and Slynk have no connect handshake; a server that accepts and stays silent is caught by the first request's `:timeout` (lisp-mcp asks for `repl-connection-info` right after connecting). `repl-connection-error-cause` gives the io-socket condition (`io-socket:io-connect-timeout`, `io-write-timeout`, `io-socket-error`) or the usocket resolver error. A Slynk channel's dedicated output socket is still a plain usocket stream on its own thread.
 - **Spawning:** `repl-spawn` runs `*default-image-command*` (`ros +Q run --`: no Quicklisp) with forms that load the server and write its port file. It needs a `process-protocol` backend. Servers load with `asdf:load-system`; `system-registry-form` puts the directories where this image finds them (the cl-repo install tree) in front of the child's own source registry, which is kept (a `cl-repo run --` command prefix composes). The program is looked up on `PATH` (`find-program`), trying `.exe`/`.cmd`/`.bat` on Windows. When the default `ros` is not found, the image is this Lisp's own runtime and core (SBCL), without init files. `project-image-command` gives the command for a project directory: with an `.asd` at its top and `cl-repo` on `PATH`, `cl-repo run -- <command>`, so the image starts with the project's source registry (the checkout and the systems `cl-repo sync` installed) and cl-repo's fasl root. Callers that spawn for a project (lisp-mcp) use it; without it `asdf:load-system` of the project enters the debugger with `MISSING-COMPONENT`.
-- **Capabilities:** `(repl-capabilities conn)` gives keywords from `*capabilities*`; `repl-capability-p`, `operation-capability` (which capability a protocol function needs), `capability-operations`. They are per connection. An operation without its capability signals `repl-not-supported`: every protocol function has a default method that does, so a backend defines only what its runtime can do (`define-unsupported` for its own additions).
+- **Capabilities:** `(repl-capabilities conn)` gives keywords from `*capabilities*` (`known-capabilities` lists them in table order); `repl-capability-p`, `operation-capability` (which capability a protocol function needs), `capability-operations`. They are per connection. An operation without its capability signals `repl-not-supported`: every protocol function has a default method that does, so a backend defines only what its runtime can do (`define-unsupported` for its own additions).
 
   | Group | Keywords |
   |-------|----------|
