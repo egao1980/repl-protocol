@@ -201,14 +201,6 @@ connect and copy its text into the channel's output buffer."
            (ignoring-wire-errors (usocket:socket-close socket))))))
    :name (format nil "repl channel ~A output" (repl-channel-remote-id channel))))
 
-(defun notify-listener (conn kind data)
-  "Call the connection's event listener. Its errors become warnings: they must
-not end the reader thread."
-  (let ((fn (wire-event-listener conn)))
-    (when fn
-      (handler-case (funcall fn kind data)
-        (error (e) (warn "REPL event listener failed on ~S: ~A" kind e))))))
-
 (defun dispatch-event (conn form)
   (let ((head (event-head form))
         (notice nil))

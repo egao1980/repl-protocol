@@ -1,6 +1,8 @@
 (defpackage #:repl-protocol/conformance
   (:use #:cl #:rove #:repl-protocol)
-  (:export #:run-conformance))
+  (:export #:run-conformance
+           #:run-capability-conformance
+           #:*lisp-phrases*))
 
 (in-package #:repl-protocol/conformance)
 
@@ -19,8 +21,306 @@
              ;; the level returned between the check and the restart
              (repl-not-in-debugger () (return)))))
 
+;;; Capability conformance: for any runtime. The backend's tests pass PHRASES,
+;;; snippets in the runtime's own language; each check runs when the connection
+;;; claims the capability and the phrase is there. A claimed capability that
+;;; does not deliver fails; an operation without its capability must refuse.
+;;;
+;;; PHRASES is a plist. EXPECT is text searched in the values and output.
+;;;   :value (CODE PRINTED)            one value, printed exactly as PRINTED
+;;;   :output (CODE EXPECT)            CODE writes EXPECT
+;;;   :state (SET-CODE GET-CODE EXPECT) state survives between evaluations
+;;;   :error (CODE EXPECT)             CODE fails with EXPECT in the message
+;;;   :long CODE                       runs 30 s or more unless interrupted
+;;;   :context (CONTEXT CODE EXPECT)   CODE evaluated with :CONTEXT
+;;;   :load-unit FUNCTION              (CONN DIRECTORY) → (NAME CODE EXPECT [DEFINED-NAME]):
+;;;                                    writes a unit under DIRECTORY; after
+;;;                                    REPL-LOAD-SYSTEM NAME, CODE gives EXPECT
+;;;   :redefine (DEFINE REDEFINE CALL EXPECT-1 EXPECT-2)
+;;;   :bad-code CODE                   compiles with a note or fails
+;;;   :frame-eval (CODE EXPECT)        in frame 0 of the :error stop
+;;;   :step CODE                       stops in the stepper, finishes by stepping out
+;;;   :inspect (CODE TITLE-EXPECT)
+;;;   :describe / :documentation / :arglist (NAME EXPECT)
+;;;   :completions (PREFIX NAME)  :apropos (PATTERN NAME)
+;;;   :macroexpand (CODE EXPECT)
+;;;   :trace (NAME CALL-CODE EXPECT)   EXPECT shows in output or :TRACE events
+;;; Every DEBUGGER-STATE must offer a restart whose name contains ABORT.
+
+(defun result-text (result)
+  (if (typep result 'eval-result)
+      (format nil "~{~A~^ ~} ~A~@[ ~A~]" (eval-result-values result) (eval-result-output result)
+              (eval-result-reason result))
+      (princ-to-string result)))
+
+(defun shows (expect result)
+  (search expect (result-text result) :test #'char-equal))
+
+(defun recover (conn code &optional (seconds 10))
+  "Leave every debugger level and wait until CODE evaluates again."
+  (loop with deadline = (+ (get-internal-real-time) (* seconds internal-time-units-per-second))
+        do (abort-debugger conn)
+           (let ((r (handler-case (repl-eval conn code :timeout 2)
+                      (repl-timeout () nil))))
+             (when (and (typep r 'eval-result) (not (eval-result-aborted-p r)))
+               (return t)))
+           (when (> (get-internal-real-time) deadline) (return nil))
+           (sleep 0.2)))
+
+(defun unsupported-probes (conn)
+  `((:interrupt ,(lambda () (repl-interrupt conn)))
+    (:load-unit ,(lambda () (repl-load-system conn "conformance-none")))
+    (:compile-string ,(lambda () (repl-compile-string conn "1")))
+    (:compile-file ,(lambda () (repl-compile-file conn "conformance-none")))
+    (:break-on-error ,(lambda () (repl-invoke-restart conn 0)))
+    (:backtrace ,(lambda () (repl-backtrace conn)))
+    (:frame-locals ,(lambda () (repl-frame-locals conn 0)))
+    (:frame-source ,(lambda () (repl-frame-source conn 0)))
+    (:eval-in-frame ,(lambda () (repl-eval-in-frame conn 0 "1")))
+    (:step ,(lambda () (repl-step conn 0)))
+    (:restart-frame ,(lambda () (repl-restart-frame conn 0)))
+    (:return-from-frame ,(lambda () (repl-return-from-frame conn 0 "1")))
+    (:inspect ,(lambda () (repl-inspect conn "1")))
+    (:inspect-actions ,(lambda () (repl-inspector-action conn 0)))
+    (:inspect-frame-var ,(lambda () (repl-inspect-frame-var conn 0 0)))
+    (:inspect-condition ,(lambda () (repl-inspect-condition conn)))
+    (:describe ,(lambda () (repl-describe conn "x")))
+    (:documentation ,(lambda () (repl-documentation conn "x")))
+    (:arglist ,(lambda () (repl-arglist conn "x")))
+    (:completions ,(lambda () (repl-completions conn "x")))
+    (:apropos ,(lambda () (repl-apropos conn "x")))
+    (:find-definitions ,(lambda () (repl-find-definitions conn "x")))
+    (:xref ,(lambda () (repl-xref conn :calls "x")))
+    (:macroexpand ,(lambda () (repl-macroexpand conn "x")))
+    (:trace-function ,(lambda () (repl-trace conn "x")))
+    (:threads ,(lambda () (repl-list-threads conn)))
+    (:kill-thread ,(lambda () (repl-kill-thread conn 0)))
+    (:channels ,(lambda () (repl-open-channel conn)))))
+
+(defun run-capability-conformance (conn phrases)
+  (let* ((caps (repl-capabilities conn))
+         (value (getf phrases :value))
+         (alive (first value)))
+    (labels ((has (capability) (member capability caps))
+             (phrase (key) (getf phrases key))
+             (settle () (if alive (recover conn alive) (abort-debugger conn))))
+      (testing "capabilities"
+        (ok (has :eval))
+        (ok (null (set-difference caps (known-capabilities))) "only known keywords")
+        (ok (keywordp (connection-info-language (repl-connection-info conn)))))
+
+      (testing "an operation without its capability refuses"
+        (loop for (capability probe) in (unsupported-probes conn)
+              unless (has capability)
+                do (ok (signals (funcall probe) 'repl-not-supported)
+                       (format nil "~(~A~)" capability))))
+
+      (when value
+        (testing "eval"
+          (ok (equal (eval-result-values (repl-eval conn (first value))) (list (second value))))))
+
+      (when (and (has :output) (phrase :output))
+        (testing "output"
+          (destructuring-bind (code expect) (phrase :output)
+            (ok (search expect (eval-result-output (repl-eval conn code)))))))
+
+      (when (phrase :state)
+        (testing "state survives between evaluations"
+          (destructuring-bind (set get expect) (phrase :state)
+            (repl-eval conn set)
+            (ok (shows expect (repl-eval conn get))))))
+
+      (when (and (has :eval-context) (phrase :context))
+        (testing "eval context"
+          (destructuring-bind (context code expect) (phrase :context)
+            (ok (shows expect (repl-eval conn code :context context))))))
+
+      (when (phrase :error)
+        (destructuring-bind (code expect) (phrase :error)
+          (if (has :break-on-error)
+              (testing "an error stops as a value"
+                (let ((state (repl-eval conn code)))
+                  (ok (typep state 'debugger-state))
+                  (when (typep state 'debugger-state)
+                    (ok (search expect (debugger-state-condition state) :test #'char-equal))
+                    (ok (restart-index state "ABORT"))
+                    (ok (eq state (repl-debugger-state conn)))
+                    (when (has :backtrace)
+                      (ok (plusp (length (repl-backtrace conn :start 0 :end 5)))))
+                    (when (has :frame-locals)
+                      (ok (listp (repl-frame-locals conn 0))))
+                    (when (and (has :eval-in-frame) (phrase :frame-eval))
+                      (destructuring-bind (frame-code frame-expect) (phrase :frame-eval)
+                        (ok (search frame-expect (princ-to-string (repl-eval-in-frame conn 0 frame-code))))))
+                    (when (has :inspect-condition)
+                      (ok (typep (repl-inspect-condition conn) 'inspector-view)))
+                    (ok (signals (repl-invoke-restart conn 99) 'repl-invalid-restart))
+                    (let ((r (repl-invoke-restart conn (restart-index state "ABORT"))))
+                      (ok (typep r 'eval-result))
+                      (ok (and (typep r 'eval-result) (eval-result-aborted-p r))))
+                    (ok (null (repl-debugger-state conn))))))
+              (testing "an error is an aborted result"
+                (let ((r (repl-eval conn code)))
+                  (ok (typep r 'eval-result))
+                  (ok (eval-result-aborted-p r))
+                  (ok (shows expect r)))))
+          (settle)))
+
+      (when (and (has :interrupt) (phrase :long))
+        (testing "interrupt a running evaluation"
+          (let* ((result nil)
+                 (worker (bt2:make-thread
+                          (lambda () (setf result (repl-eval conn (phrase :long) :timeout 30)))
+                          :name "conformance eval")))
+            (sleep 1)
+            (repl-interrupt conn)
+            (bt2:join-thread worker)
+            (ok (or (typep result 'debugger-state)
+                    (and (typep result 'eval-result) (eval-result-aborted-p result))))
+            (ok (settle) "the session works again")))
+        (testing "timeout is a condition"
+          (ok (signals (repl-eval conn (phrase :long) :timeout 0.3) 'repl-timeout))
+          (repl-interrupt conn)
+          (ok (settle) "the session works again")))
+
+      (when (and (has :load-unit) (phrase :load-unit))
+        (testing "load a unit"
+          (let ((directory (uiop:ensure-directory-pathname
+                            (uiop:merge-pathnames*
+                             (format nil "repl-conformance-~36R/" (random (expt 36 8) (make-random-state t)))
+                             (uiop:temporary-directory)))))
+            (ensure-directories-exist directory)
+            (unwind-protect
+                 (destructuring-bind (name code expect &optional defined)
+                     (funcall (phrase :load-unit) conn directory)
+                   (ok (typep (repl-load-system conn name) 'eval-result))
+                   (ok (shows expect (repl-eval conn code)))
+                   (when (and defined (has :find-definitions))
+                     (let ((found (repl-find-definitions conn defined)))
+                       (ok (plusp (length found)))
+                       (ok (and found (xref-entry-location (first found))
+                                (source-location-file (xref-entry-location (first found))))))))
+              (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)))
+          (settle)))
+
+      (when (and (has :compile-string) (phrase :redefine))
+        (testing "redefine in place"
+          (destructuring-bind (define redefine call expect-1 expect-2) (phrase :redefine)
+            (ok (compile-result-success-p (repl-compile-string conn define)))
+            (ok (shows expect-1 (repl-eval conn call)))
+            (ok (compile-result-success-p (repl-compile-string conn redefine)))
+            (when (has :redefine-function)
+              (ok (shows expect-2 (repl-eval conn call)))))))
+
+      (when (and (has :compiler-notes) (phrase :bad-code))
+        (testing "compiler notes"
+          (let ((r (repl-compile-string conn (phrase :bad-code))))
+            (ok (typep r 'compile-result))
+            (ok (or (not (compile-result-success-p r)) (compile-result-notes r))))
+          (settle)))
+
+      (when (and (has :step) (phrase :step))
+        (testing "stepping"
+          (let ((state (repl-eval conn (phrase :step))))
+            (ok (typep state 'debugger-state))
+            (ok (typep (loop repeat 50
+                             for r = (repl-step conn 0 :mode :out)
+                             unless (typep r 'debugger-state) return r)
+                       'eval-result)))
+          (settle)))
+
+      (when (and (has :inspect) (phrase :inspect))
+        (testing "inspector"
+          (destructuring-bind (code expect) (phrase :inspect)
+            (let ((view (repl-inspect conn code)))
+              (ok (typep view 'inspector-view))
+              (ok (search expect (inspector-view-title view) :test #'char-equal))
+              (let ((part (find :value (inspector-view-parts view) :key #'inspector-part-kind)))
+                (when part
+                  (ok (typep (repl-inspect-part conn (inspector-part-index part)) 'inspector-view))
+                  (ok (typep (repl-inspector-pop conn) 'inspector-view))))))))
+
+      (testing "look-up"
+        (loop for (capability function) in `((:describe ,#'repl-describe)
+                                             (:documentation ,#'repl-documentation)
+                                             (:arglist ,#'repl-arglist))
+              when (and (has capability) (phrase capability))
+                do (destructuring-bind (name expect) (phrase capability)
+                     (ok (search expect (princ-to-string (funcall function conn name)) :test #'char-equal)
+                         (format nil "~(~A~)" capability))))
+        (when (and (has :completions) (phrase :completions))
+          (destructuring-bind (prefix name) (phrase :completions)
+            (ok (member name (repl-completions conn prefix) :test #'string-equal) "completions")))
+        (when (and (has :apropos) (phrase :apropos))
+          (destructuring-bind (pattern name) (phrase :apropos)
+            (ok (some (lambda (found) (search name found :test #'char-equal)) (repl-apropos conn pattern))
+                "apropos")))
+        (when (and (has :macroexpand) (phrase :macroexpand))
+          (destructuring-bind (code expect) (phrase :macroexpand)
+            (ok (search expect (repl-macroexpand conn code) :test #'char-equal) "macroexpand")))
+        (when (has :threads)
+          (ok (plusp (length (repl-list-threads conn))) "threads")))
+
+      (when (and (has :trace-function) (phrase :trace))
+        (testing "trace"
+          (destructuring-bind (name call expect) (phrase :trace)
+            (let ((traced '()) (before (repl-event-listener conn)))
+              (setf (repl-event-listener conn)
+                    (lambda (kind data) (when (eq kind :trace) (push (princ-to-string data) traced))))
+              (unwind-protect
+                   (progn
+                     (repl-output conn :clear t)
+                     (ok (listp (repl-trace conn name)))
+                     (let ((r (repl-eval conn call)))
+                       (sleep 0.3)
+                       (ok (search expect (format nil "~A ~A ~{~A~^ ~}" (result-text r) (repl-output conn) traced)
+                                   :test #'char-equal)))
+                     (repl-untrace conn name))
+                (setf (repl-event-listener conn) before))))))
+      (settle))))
+
+(defparameter *lisp-phrases*
+  (list :value '("(+ 1 2)" "3")
+        :output '("(progn (princ \"hi\") 42)" "hi")
+        :state '("(defparameter *conformance-s* 41)" "(1+ *conformance-s*)" "42")
+        :error '("(error \"boom ~A\" 1)" "boom 1")
+        :long "(loop (sleep 0.01))"
+        :context '("KEYWORD" "(cl:package-name cl:*package*)" "KEYWORD")
+        :load-unit (lambda (conn directory)
+                     (with-open-file (out (merge-pathnames "conformance-unit.asd" directory)
+                                          :direction :output)
+                       (write-string "(defsystem \"conformance-unit\" :components ((:file \"unit\")))" out))
+                     (with-open-file (out (merge-pathnames "unit.lisp" directory) :direction :output)
+                       (write-string "(defun cl-user::conformance-unit-f () :unit-loaded)" out))
+                     (repl-eval conn (format nil "(push ~S asdf:*central-registry*)" (namestring directory)))
+                     '("conformance-unit" "(cl-user::conformance-unit-f)" "UNIT-LOADED"
+                       "cl-user::conformance-unit-f"))
+        :redefine '("(defun conformance-r () :one)" "(defun conformance-r () :two)" "(conformance-r)"
+                    ":ONE" ":TWO")
+        :bad-code "(defun conformance-b (x) (+ x conformance-undefined-b))"
+        :frame-eval '("(+ 40 2)" "42")
+        :inspect '("(list 1 2 3)" "CONS")
+        :describe '("car" "CAR")
+        :documentation '("car" "list")
+        :arglist '("mapcar" "FUNCTION")
+        :completions '("mapc" "mapcar")
+        :apropos '("mapcar" "mapcar")
+        :macroexpand '("(when a b)" "IF")
+        :trace '("conformance-r" "(conformance-r)" "CONFORMANCE-R"))
+  "Phrases for a Common Lisp image.")
+
 (defun run-conformance (conn)
   (abort-debugger conn)
+  (testing "capabilities: the full Lisp set"
+    (ok (null (set-difference '(:eval :output :interrupt :eval-context :namespaces :load-unit
+                                :compile-string :compile-file :compiler-notes :redefine-function
+                                :break-on-error :backtrace :frame-locals :eval-in-frame :step
+                                :restarts :restart-frame :return-from-frame :inspect
+                                :describe :documentation :arglist :completions :apropos
+                                :find-definitions :xref :macroexpand :trace-function :threads)
+                              (repl-capabilities conn))))
+    (ok (eq (connection-info-language (repl-connection-info conn)) :common-lisp)))
+  (run-capability-conformance conn *lisp-phrases*)
   (testing "connection info"
     (let ((info (repl-connection-info conn)))
       (ok (stringp (connection-info-implementation info)))

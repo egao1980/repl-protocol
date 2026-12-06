@@ -139,6 +139,7 @@
          (impl (wire-plist-get plist "LISP-IMPLEMENTATION")))
     (make-instance 'connection-info
                    :pid (wire-plist-get plist "PID")
+                   :language :common-lisp
                    :implementation (wire-plist-get impl "TYPE")
                    :version (wire-plist-get impl "VERSION")
                    :features (mapcar #'wire-name-string (wire-plist-get plist "FEATURES"))
@@ -150,8 +151,8 @@
 (defun eval-form (conn string)
   "A server-side form: read every form of STRING in the request package and
 evaluate them in order, as a REPL would (an IN-PACKAGE applies to the forms
-after it), with output captured; keep the last form's values for later
-inspection, and return (output printed-values id)."
+after it), with output and trace output captured; keep the last form's values
+for later inspection, and return (output printed-values id)."
   (let* ((rpc (wire-connection-rpc-package conn))
          (store (wsym rpc "*REPL-PROTOCOL-VALUES*"))
          (vals (wsym rpc "VALS"))
@@ -162,6 +163,8 @@ inspection, and return (output printed-values id)."
     (cl-form "LET*"
              (list (list out (cl-form "MAKE-STRING-OUTPUT-STREAM"))
                    (list vals (cl-form "LET" (list (list (wsym "COMMON-LISP" "*STANDARD-OUTPUT*") out)
+                                                   ;; the image's own *TRACE-OUTPUT* is the process's stdout
+                                                   (list (wsym "COMMON-LISP" "*TRACE-OUTPUT*") out)
                                                    (list in (cl-form "MAKE-STRING-INPUT-STREAM" string))
                                                    (list vals nil))
                                        (cl-form "DO" (list (list form (cl-form "READ" in nil in)
@@ -296,8 +299,13 @@ debugger returns next: a result, or a new DEBUGGER-STATE."
   (wire-call conn (rpc conn :operator-arglist name (or package "COMMON-LISP-USER")) :package package))
 
 (defmethod repl-apropos ((conn swank-family-connection) pattern &key package external-only)
+  ;; Swank: a printed name; Slynk: (name package external-p)
   (loop for entry in (wire-call conn (rpc conn :apropos pattern (and external-only t) nil package))
-        collect (wire-plist-get entry "DESIGNATOR")))
+        for designator = (wire-plist-get entry "DESIGNATOR")
+        collect (if (consp designator)
+                    (destructuring-bind (name symbol-package &optional external) designator
+                      (format nil "~A~:[::~;:~]~A" symbol-package external name))
+                    designator)))
 
 (defmethod repl-completions ((conn swank-family-connection) prefix &key package)
   ;; Swank: ((name classification …) …); Slynk: ((name …) common-prefix).
@@ -501,3 +509,69 @@ it: ask for the mode until it is no longer :DROP. A backend without the
         (when socket
           (ignoring-wire-errors (usocket:socket-shutdown socket :io)))))
     t))
+
+;;; Capabilities
+
+(defparameter *swank-family-capabilities*
+  '(:eval :output :interrupt :eval-context :namespaces
+    :load-unit :reload-unit
+    :compile-string :compile-file :compiler-notes
+    :redefine-function :redefine-class-in-place :patch-live-frame
+    :break-on-error :backtrace :frame-locals :frame-source :eval-in-frame :step
+    :restarts :restart-frame :return-from-frame
+    :inspect :inspect-actions :inspect-frame-var :inspect-condition
+    :describe :documentation :arglist :completions :apropos :find-definitions
+    :xref :macroexpand
+    :trace-function
+    :threads :kill-thread))
+
+(defmethod repl-capabilities ((conn swank-family-connection))
+  (if (handler-case (rpc-symbol conn :create-mrepl)
+        (repl-protocol-error () nil))
+      (append *swank-family-capabilities* '(:channels))
+      *swank-family-capabilities*))
+
+;;; :CONTEXT is the package
+
+(defmacro define-context-is-package (name &rest required)
+  `(defmethod ,name :around ((conn swank-family-connection) ,@required
+                             &rest keys &key context package &allow-other-keys)
+     (if context
+         (apply #'call-next-method conn ,@required
+                :package (or package context)
+                (alexandria:remove-from-plist keys :context :package))
+         (call-next-method))))
+
+(define-context-is-package repl-eval string)
+(define-context-is-package repl-compile-string string)
+(define-context-is-package repl-eval-in-frame frame string)
+(define-context-is-package repl-inspect string)
+(define-context-is-package repl-describe name)
+(define-context-is-package repl-documentation name)
+(define-context-is-package repl-arglist name)
+(define-context-is-package repl-apropos pattern)
+(define-context-is-package repl-completions prefix)
+(define-context-is-package repl-macroexpand string)
+(define-context-is-package repl-xref type name)
+(define-context-is-package repl-find-definitions name)
+(define-context-is-package repl-open-channel)
+(define-context-is-package repl-trace spec)
+(define-context-is-package repl-untrace spec)
+
+;;; Trace: CL:TRACE in the image; entries go to the output
+
+(defun trace-names (conn form package)
+  (let ((r (repl-eval conn (format nil "(cl:dolist (n ~A) (cl:prin1 n) (cl:terpri))" form)
+                      :package package)))
+    (if (typep r 'eval-result)
+        (remove "" (uiop:split-string (eval-result-output r) :separator '(#\Newline))
+                :test #'string=)
+        r)))
+
+(defmethod repl-trace ((conn swank-family-connection) spec &key package)
+  (when (eq spec :all) (error 'repl-not-supported :operation :trace-all))
+  (trace-names conn (format nil "(cl:trace ~A)" spec) package))
+
+(defmethod repl-untrace ((conn swank-family-connection) spec &key package)
+  (trace-names conn (if (eq spec :all) "(cl:untrace)" (format nil "(cl:progn (cl:untrace ~A) '(~A))" spec spec))
+               package))

@@ -116,6 +116,24 @@ stop as a DEBUGGER-STATE, or the request's result."))
 (defgeneric repl-list-threads (connection))
 (defgeneric repl-kill-thread (connection index))
 
+;;; Context
+;;;
+;;; Operations that take :PACKAGE also take :CONTEXT in every backend: the
+;;; place names resolve in for one call. A package in Lisp, a module in
+;;; Python, an execution context in JavaScript, a directory in a shell.
+;;; :PACKAGE is the Lisp name of the same argument and wins when both are given.
+
+;;; Trace
+
+(defgeneric repl-trace (connection spec &key)
+  (:documentation "Trace SPEC: a function name (string), or :ALL where the
+runtime can trace everything. → list of traced names (strings), or a
+DEBUGGER-STATE. Entries arrive as :TRACE events (a string each) when the
+runtime keeps them apart from output, else in the output."))
+
+(defgeneric repl-untrace (connection spec &key)
+  (:documentation "Stop tracing SPEC; :ALL stops every trace."))
+
 ;;; Streams / events
 
 (defgeneric repl-output (connection &key clear)
@@ -127,7 +145,8 @@ stop as a DEBUGGER-STATE, or the request's result."))
 (defgeneric repl-event-listener (connection)
   (:documentation "Function called with (KIND DATA) from the connection's reader thread
 for :OUTPUT (a string), :DEBUG (a DEBUGGER-STATE), :DEBUG-RETURN (thread level),
-:INDENTATION (alist) and :CHANNEL (a REPL-CHANNEL and its message), or NIL."))
+:TRACE (a string), :INDENTATION (alist) and :CHANNEL (a REPL-CHANNEL and its
+message), or NIL."))
 
 (defgeneric (setf repl-event-listener) (function connection))
 

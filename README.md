@@ -1,11 +1,17 @@
 # repl-protocol
 
-CLOS protocol for a session with a live Lisp image: eval, output, debugger, inspector, compiler notes, xref, threads. Nick: `stack-repl`. Third pillar of [`lisp-mcp`](https://github.com/egao1980/lisp-mcp).
+CLOS protocol for a session with a live runtime: eval, output, debugger, inspector, compiler notes, look-up, trace, threads. It started with Lisp images; since 0.4.0 the core is language-neutral and a connection reports its **capabilities**, so Python, JavaScript and shell sessions fit the same API. Nick: `stack-repl`. Third pillar of [`lisp-mcp`](https://github.com/egao1980/lisp-mcp).
 
 | Backend | Wire |
 |---------|------|
 | [`repl-backend-swank`](https://github.com/egao1980/repl-backend-swank) | SLIME Swank |
 | [`repl-backend-slynk`](https://github.com/egao1980/repl-backend-slynk) | Sly Slynk |
+
+| System | What |
+|--------|------|
+| `repl-protocol` | Core: types, generic functions, capabilities, `session-connection`. Depends on alexandria and bordeaux-threads only. |
+| `repl-protocol/swank-family` | Shared layer of the two Lisp backends: wire format, socket connection, image spawn. Was part of the core before 0.4.0; backends depend on it. |
+| `repl-protocol/conformance` | The conformance suites (below). |
 
 ```lisp
 (asdf:load-system "repl-backend-swank")
@@ -37,8 +43,26 @@ CLOS protocol for a session with a live Lisp image: eval, output, debugger, insp
 
   There is no socket read timeout: the reader thread waits for events as long as the connection lives, so a long evaluation is bounded only by its request's `:timeout` (and a caller that keeps waiting can wait forever). Swank and Slynk have no connect handshake; a server that accepts and stays silent is caught by the first request's `:timeout` (lisp-mcp asks for `repl-connection-info` right after connecting). `repl-connection-error-cause` gives the io-socket condition (`io-socket:io-connect-timeout`, `io-write-timeout`, `io-socket-error`) or the usocket resolver error. A Slynk channel's dedicated output socket is still a plain usocket stream on its own thread.
 - **Spawning:** `repl-spawn` runs `*default-image-command*` (`ros +Q run --`: no Quicklisp) with forms that load the server and write its port file. It needs a `process-protocol` backend. Servers load with `asdf:load-system`; `system-registry-form` puts the directories where this image finds them (the cl-repo install tree) in front of the child's own source registry, which is kept (a `cl-repo run --` command prefix composes). The program is looked up on `PATH` (`find-program`), trying `.exe`/`.cmd`/`.bat` on Windows. When the default `ros` is not found, the image is this Lisp's own runtime and core (SBCL), without init files. `project-image-command` gives the command for a project directory: with an `.asd` at its top and `cl-repo` on `PATH`, `cl-repo run -- <command>`, so the image starts with the project's source registry (the checkout and the systems `cl-repo sync` installed) and cl-repo's fasl root. Callers that spawn for a project (lisp-mcp) use it; without it `asdf:load-system` of the project enters the debugger with `MISSING-COMPONENT`.
+- **Capabilities:** `(repl-capabilities conn)` gives keywords from `*capabilities*`; `repl-capability-p`, `operation-capability` (which capability a protocol function needs), `capability-operations`. They are per connection. An operation without its capability signals `repl-not-supported`: every protocol function has a default method that does, so a backend defines only what its runtime can do (`define-unsupported` for its own additions).
+
+  | Group | Keywords |
+  |-------|----------|
+  | Eval | `:eval` `:output` `:interrupt` `:eval-context` `:namespaces` |
+  | Load | `:load-unit` `:reload-unit` |
+  | Redefine | `:compile-string` `:compile-file` `:compiler-notes` `:redefine-function` `:redefine-class-in-place` `:patch-live-frame` |
+  | Debug | `:break-on-error` `:backtrace` `:frame-locals` `:frame-source` `:eval-in-frame` `:step` |
+  | Resume | `:restarts` `:restart-frame` `:return-from-frame` |
+  | Inspect | `:inspect` `:inspect-actions` `:inspect-frame-var` `:inspect-condition` |
+  | Look-up | `:describe` `:documentation` `:arglist` `:completions` `:apropos` `:find-definitions` `:xref` `:macroexpand` |
+  | Trace | `:trace-function` `:trace-all` `:trace-values` |
+  | Runtime | `:threads` `:kill-thread` `:channels` |
+
+  Swank and Slynk have all of them except `:trace-all` and `:trace-values`; `:channels` is Slynk only.
+- **Context:** every operation that takes `:package` also takes `:context`, the place names resolve in for one call: a package in Lisp, a module in Python, an execution context in JavaScript, a directory in a shell. `connection-info-language` and `connection-info-context` say what the session is.
+- **Trace:** `repl-trace conn "name"` / `repl-untrace conn "name"` (or `:all`). Entries come as `:trace` events where the runtime keeps them apart, else in the output. In a Lisp image this is `cl:trace`; an evaluation's `*trace-output*` is captured with its output.
+- **Writing a backend:** subclass `session-connection` for buffered output, queued events, the listener and the debugger stack (`session-note-output`, `session-note-event`, `session-enter-debugger`, `session-leave-debugger`, `session-require-debugger`). Every `debugger-state` offers a restart whose name contains `ABORT`. An error in a runtime without `:break-on-error` is an aborted `eval-result` with the message as its reason.
 - **Shared layer:** `swank-family-connection` implements every GF once. A backend supplies an `rpc-symbol` table and spawn forms.
-- **Conformance:** `repl-protocol/conformance` is one suite that every backend runs against a spawned image.
+- **Conformance:** `repl-protocol/conformance` has two suites. `run-capability-conformance conn phrases` works for any runtime: `phrases` are snippets in the runtime's language (`*lisp-phrases*` is the Lisp set; the keys are listed in `tests/conformance.lisp`), each check runs when the connection claims the capability, a claimed capability that does not deliver fails, and an operation without its capability must refuse. `run-conformance conn` is the Lisp suite (restarts, nested levels, channels) and runs the first one too.
 
 ## License
 
