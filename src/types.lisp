@@ -20,12 +20,20 @@
 
 (defclass connection-info ()
   ((pid :initarg :pid :initform nil :reader connection-info-pid)
+   (language :initarg :language :initform nil :reader connection-info-language
+             :documentation "Keyword: :COMMON-LISP :PYTHON :JAVASCRIPT :SHELL …")
    (implementation :initarg :implementation :initform nil :reader connection-info-implementation)
    (version :initarg :version :initform nil :reader connection-info-version)
    (features :initarg :features :initform '() :reader connection-info-features
              :documentation "Feature names as strings.")
    (package :initarg :package :initform nil :reader connection-info-package)
+   (context :initarg :context :initform nil
+            :documentation "Current eval context when it is not a package.")
    (server-version :initarg :server-version :initform nil :reader connection-info-server-version)))
+
+(defun connection-info-context (info)
+  "Current eval context: the package for Lisp, else what the backend reported."
+  (or (slot-value info 'context) (connection-info-package info)))
 
 (defmethod print-object ((i connection-info) stream)
   (print-unreadable-object (i stream :type t)

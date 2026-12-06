@@ -192,4 +192,30 @@
    #:*cl-repo-program*
    #:*default-image-command*
    #:*connect-timeout*
-   #:*write-timeout*))
+   #:*write-timeout*
+   ;; capabilities
+   #:*capabilities*
+   #:known-capabilities
+   #:capability-description
+   #:capability-operations
+   #:operation-capability
+   #:repl-capabilities
+   #:repl-capability-p
+   #:require-capability
+   #:define-unsupported
+   ;; trace
+   #:repl-trace
+   #:repl-untrace
+   ;; connection info
+   #:connection-info-language
+   #:connection-info-context
+   ;; session bookkeeping for backends
+   #:session-connection
+   #:session-lock
+   #:session-closed-p
+   #:session-note-event
+   #:session-note-output
+   #:session-enter-debugger
+   #:session-leave-debugger
+   #:session-require-debugger
+   #:notify-listener))

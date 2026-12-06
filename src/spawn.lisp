@@ -9,28 +9,6 @@
 +Q keeps Roswell's Quicklisp out: servers load with ASDF, from the directories
 this image's own registry finds them in (SYSTEM-REGISTRY-FORM).")
 
-(defun find-program (name)
-  "Full path of program NAME found on PATH, or NAME itself when it has a
-directory part or is not found; the second value is true when it was found.
-On Windows the .exe/.cmd/.bat/.com extensions are tried too: CreateProcess
-does not search for them."
-  (if (or (find #\/ name) (find #\\ name))
-      (values name (and (uiop:file-exists-p name) t))
-      (let* ((windows (uiop:os-windows-p))
-             (separator (if windows #\; #\:))
-             (extensions (if (and windows (not (pathname-type name)))
-                             '("" ".exe" ".cmd" ".bat" ".com")
-                             '(""))))
-        (loop for dir in (uiop:split-string (or (uiop:getenv "PATH") "") :separator (list separator))
-              when (plusp (length dir))
-                do (loop for ext in extensions
-                         for candidate = (uiop:merge-pathnames*
-                                          (uiop:parse-native-namestring (concatenate 'string name ext))
-                                          (uiop:ensure-directory-pathname (uiop:parse-native-namestring dir)))
-                         when (uiop:file-exists-p candidate)
-                           do (return-from find-program (values (uiop:native-namestring candidate) t))))
-        (values name nil))))
-
 (defun current-lisp-command ()
   "Command that starts this Lisp again (SBCL: its runtime and core, without
 init files). NIL when the implementation is not supported. The child gets no
