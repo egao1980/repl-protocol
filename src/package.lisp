@@ -218,4 +218,5 @@
    #:session-enter-debugger
    #:session-leave-debugger
    #:session-require-debugger
-   #:notify-listener))
+   #:notify-listener
+   #:session-debuggers))

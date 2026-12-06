@@ -110,7 +110,8 @@
         (ok (keywordp (connection-info-language (repl-connection-info conn)))))
 
       (testing "an operation without its capability refuses"
-        (loop for (capability probe) in (unsupported-probes conn)
+        (loop for (capability probe) in (append (unsupported-probes conn)
+                                                (list (list :trace-all (lambda () (repl-trace conn :all)))))
               unless (has capability)
                 do (ok (signals (funcall probe) 'repl-not-supported)
                        (format nil "~(~A~)" capability))))
@@ -132,7 +133,9 @@
 
       (when (and (has :eval-context) (phrase :context))
         (testing "eval context"
-          (destructuring-bind (context code expect) (phrase :context)
+          (destructuring-bind (context code expect)
+              (let ((given (phrase :context)))
+                (if (functionp given) (funcall given conn) given))
             (ok (shows expect (repl-eval conn code :context context))))))
 
       (when (phrase :error)
@@ -181,6 +184,8 @@
         (testing "timeout is a condition"
           (ok (signals (repl-eval conn (phrase :long) :timeout 0.3) 'repl-timeout))
           (repl-interrupt conn)
+          ;; the abandoned request's stop may arrive a moment later
+          (sleep 0.5)
           (ok (settle) "the session works again")))
 
       (when (and (has :load-unit) (phrase :load-unit))
@@ -276,6 +281,22 @@
                        (ok (search expect (format nil "~A ~A ~{~A~^ ~}" (result-text r) (repl-output conn) traced)
                                    :test #'char-equal)))
                      (repl-untrace conn name))
+                (setf (repl-event-listener conn) before))))))
+      (when (and (has :trace-all) (phrase :trace-all))
+        (testing "trace everything"
+          (destructuring-bind (call expect) (phrase :trace-all)
+            (let ((traced '()) (before (repl-event-listener conn)))
+              (setf (repl-event-listener conn)
+                    (lambda (kind data) (when (eq kind :trace) (push (princ-to-string data) traced))))
+              (unwind-protect
+                   (progn
+                     (repl-output conn :clear t)
+                     (repl-trace conn :all)
+                     (let ((r (repl-eval conn call)))
+                       (repl-untrace conn :all)
+                       (sleep 0.3)
+                       (ok (search expect (format nil "~A ~A ~{~A~^ ~}" (result-text r) (repl-output conn) traced)
+                                   :test #'char-equal))))
                 (setf (repl-event-listener conn) before))))))
       (settle))))
 
