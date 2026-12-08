@@ -134,6 +134,44 @@
 
 ;;; Connection info
 
+
+;;; #10: Swank without its REPL contrib binds no streams for a request, so
+;;; *STANDARD-INPUT* and *QUERY-IO* are the image process's own stdin. An
+;;; interactive restart (SBCL's USE-VALUE reads a form from *QUERY-IO*) or a
+;;; READ in evaluated code then waits on that pipe for ever. On open, an empty
+;;; connection environment gets both bound to an input stream at end of file,
+;;; so such a read fails at once with END-OF-FILE (a debugger level the caller
+;;; sees), as it does on Slynk, whose listener streams ask the client
+;;; (WIRE-READ-STRING-FUNCTION, "" by default). Output still goes where it went.
+
+(defun isolate-input-form (conn)
+  "Server form: when this request's connection has no environment, bind
+*STANDARD-INPUT* and *QUERY-IO* in it to end-of-file input. Never signals."
+  (let* ((rpc (wire-connection-rpc-package conn))
+         (c (wsym rpc "C"))
+         (env (wsym rpc "CONNECTION.ENV"))
+         (quote (wsym "COMMON-LISP" "QUOTE")))
+    (cl-form "IGNORE-ERRORS"
+             (cl-form "LET" (list (list c (wsym rpc "*EMACS-CONNECTION*")))
+                      (cl-form "WHEN" (cl-form "AND" c (cl-form "NULL" (list env c)))
+                               (cl-form "SETF" (list env c)
+                                        (cl-form "LIST"
+                                                 (cl-form "CONS" (list quote (wsym "COMMON-LISP" "*STANDARD-INPUT*"))
+                                                          (cl-form "MAKE-STRING-INPUT-STREAM" ""))
+                                                 (cl-form "CONS" (list quote (wsym "COMMON-LISP" "*QUERY-IO*"))
+                                                          (cl-form "MAKE-TWO-WAY-STREAM"
+                                                                   (cl-form "MAKE-STRING-INPUT-STREAM" "")
+                                                                   (wsym "COMMON-LISP" "*STANDARD-OUTPUT*"))))))
+                      (wsym "COMMON-LISP" "T")))))
+
+(defmethod wire-after-open ((conn swank-family-connection))
+  ;; Slynk's connections always have listener streams; this is Swank's case.
+  ;; Sent without waiting (no pending entry): its reply is dropped.
+  (when (equal (wire-connection-rpc-package conn) "SWANK")
+    (ignoring-wire-errors
+     (wire-send conn (list :emacs-rex (isolate-input-form conn) "COMMON-LISP-USER" t
+                           (bt2:with-lock-held ((wire-lock conn)) (incf (wire-next-id conn))))))))
+
 (defmethod repl-connection-info ((conn swank-family-connection))
   (let* ((plist (wire-call conn (rpc conn :connection-info)))
          (impl (wire-plist-get plist "LISP-IMPLEMENTATION")))

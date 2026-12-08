@@ -31,6 +31,17 @@
                         (send (list :debug-return 1 1 nil))
                         (send (list :return (list :abort "restarted") pending-debug))
                         (send (list :return (list :ok nil) id)))
+                       ((string= op "ASK")
+                        ;; #10: the image asks a question; the client must answer it
+                        (send (list (if (equal (second form) "yn") :y-or-n-p :read-from-minibuffer)
+                                    1 7 "Value: " nil))
+                        (let ((answer (loop for m = (read-message stream)
+                                            when (string= (symbol-name (first m)) "EMACS-RETURN")
+                                              return m)))
+                          (send (list :return (list :ok (list (symbol-name (first answer))
+                                                              (second answer) (third answer)
+                                                              (fourth answer)))
+                                      id))))
                        ((string= op "PING")
                         (send (list :ping 1 7))
                         (let ((pong (read-message stream)))
@@ -272,3 +283,25 @@
                   (wire-rex conn (list (wsym "T" "MREPL-MODE") (list (wsym "T" "FIND-CHANNEL") 1))))
                  '(:ok :eval))
           "every :DROP reply was consumed by the settle"))))
+
+(deftest prompts-get-an-answer
+  ;; #10: :read-from-minibuffer / :y-or-n-p are answered, NIL (C-g) by default
+  (with-fake-server (conn)
+    (ok (equal (wire-call conn (list (wsym "T" "ASK") "line") :timeout 5) '("EMACS-RETURN" 1 7 nil)))
+    (ok (equal (wire-call conn (list (wsym "T" "ASK") "yn") :timeout 5) '("EMACS-RETURN" 1 7 nil)))
+    (let ((asked '()))
+      (setf (wire-prompt-function conn)
+            (lambda (kind thread tag prompt) (push (list kind thread tag prompt) asked) "42"))
+      (ok (equal (wire-call conn (list (wsym "T" "ASK") "line") :timeout 5) '("EMACS-RETURN" 1 7 "42")))
+      (ok (equal asked '((:read-from-minibuffer 1 7 "Value: ")))))))
+
+(deftest swank-open-isolates-input
+  ;; #10: a Swank connection without an environment reads end of file from
+  ;; *standard-input* / *query-io* (not the image's stdin pipe)
+  (let ((text (repl-protocol::wire-form-string
+               (repl-protocol::isolate-input-form
+                (make-instance 'repl-protocol::swank-family-connection :rpc-package "SWANK")))))
+    (ok (search "swank::connection.env" (string-downcase text)) text)
+    (ok (search "*query-io*" (string-downcase text)))
+    (ok (search "*standard-input*" (string-downcase text)))
+    (ok (search "ignore-errors" (string-downcase text)))))
