@@ -175,6 +175,9 @@
    #:wire-call
    #:wire-close
    #:wire-latest-debugger
+   #:wire-read-string-function
+   #:wire-prompt-function
+   #:wire-after-open
    ;; swank family
    #:swank-family-connection
    #:rpc-symbol

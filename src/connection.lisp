@@ -35,7 +35,13 @@
                 :documentation "Thread designator of the last request's debugger, for interrupts.")
    (read-string-function :initarg :read-string-function :initform (constantly "")
                          :accessor wire-read-string-function
-                         :documentation "Called with (thread tag) when the image reads *standard-input*.")))
+                         :documentation "Called with (thread tag) when the image reads *standard-input*.")
+   (prompt-function :initarg :prompt-function :initform (constantly nil)
+                    :accessor wire-prompt-function
+                    :documentation "Called with (kind thread tag prompt) when the image asks the
+client a question: KIND :READ-FROM-MINIBUFFER (PROMPT, answer a string or NIL)
+or :Y-OR-N-P (answer T or NIL). NIL is what SLIME sends for C-g: the image
+gets no value, so an interactive restart or prompt fails at once.")))
 
 (defun connect-wire-stream (host port connect-timeout write-timeout)
   "IO-SOCKET:DEADLINE-STREAM to HOST:PORT. No read timeout: the reader thread
@@ -68,7 +74,13 @@ The other INITARGS go to MAKE-INSTANCE."
     (setf (wire-reader-thread conn)
           (bt2:make-thread (lambda () (reader-loop conn))
                            :name (format nil "repl wire reader ~A:~D" host port)))
+    (wire-after-open conn)
     conn))
+
+(defgeneric wire-after-open (connection)
+  (:documentation "Called by OPEN-WIRE-CONNECTION once the reader runs. Must not
+wait for a reply: the server may be slow or silent.")
+  (:method ((connection t)) nil))
 
 (defun wire-send (conn form)
   "Write FORM as one message. A write that makes no progress within the
@@ -201,6 +213,18 @@ connect and copy its text into the channel's output buffer."
            (ignoring-wire-errors (usocket:socket-close socket))))))
    :name (format nil "repl channel ~A output" (repl-channel-remote-id channel))))
 
+(defun answer-prompt (conn kind args)
+  "Answer a question the image asks (ARGS: thread tag prompt …) with the
+connection's prompt function, from another thread (the reader must go on)."
+  (destructuring-bind (thread tag &optional prompt &rest more) args
+    (declare (ignore more))
+    (let ((fn (wire-prompt-function conn)))
+      (bt2:make-thread (lambda ()
+                         (ignoring-wire-errors
+                          (wire-send conn (list :emacs-return thread tag
+                                                (funcall fn kind thread tag prompt)))))
+                       :name "repl prompt"))))
+
 (defun dispatch-event (conn form)
   (let ((head (event-head form))
         (notice nil))
@@ -251,6 +275,10 @@ connect and copy its text into the channel's output buffer."
                                  (wire-send conn (list :emacs-return-string thread tag
                                                        (funcall fn thread tag)))))
                               :name "repl read-string"))))
+        ;; #10: an interactive restart or a prompt waits for this answer;
+        ;; without one its thread hangs
+        ("READ-FROM-MINIBUFFER" (answer-prompt conn :read-from-minibuffer (rest form)))
+        ("Y-OR-N-P" (answer-prompt conn :y-or-n-p (rest form)))
         ("INDENTATION-UPDATE"
          (setf (wire-indentation conn)
                (append (second form) (wire-indentation conn)))
