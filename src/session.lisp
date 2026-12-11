@@ -41,6 +41,16 @@ not end the reader thread."
       (write-string text (session-output conn)))
     (notify-listener conn :output text)))
 
+(defun session-note-closed (conn reason)
+  "0.6.0: the other side ended CONN (its process exited, its socket closed).
+Mark it closed and send the listener :CLOSED with REASON, once. → true when
+this call closed it."
+  (when (bt2:with-lock-held ((session-lock conn))
+          (unless (session-closed-p conn)
+            (setf (session-closed-p conn) t)))
+    (notify-listener conn :closed reason)
+    t))
+
 (defun session-enter-debugger (conn state)
   "STATE became the innermost stop. → STATE."
   (bt2:with-lock-held ((session-lock conn))

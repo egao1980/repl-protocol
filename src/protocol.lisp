@@ -145,8 +145,10 @@ runtime keeps them apart from output, else in the output."))
 (defgeneric repl-event-listener (connection)
   (:documentation "Function called with (KIND DATA) from the connection's reader thread
 for :OUTPUT (a string), :DEBUG (a DEBUGGER-STATE), :DEBUG-RETURN (thread level),
-:TRACE (a string), :INDENTATION (alist) and :CHANNEL (a REPL-CHANNEL and its
-message), or NIL."))
+:TRACE (a string), :INDENTATION (alist), :CHANNEL (a REPL-CHANNEL and its
+message) and :CLOSED (a reason string), or NIL. 0.6.0: :CLOSED comes once,
+when the other side ended the connection (the runtime exited, its socket
+closed); REPL-DISCONNECT sends none."))
 
 (defgeneric (setf repl-event-listener) (function connection))
 

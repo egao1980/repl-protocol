@@ -70,6 +70,15 @@
           (session-note-output conn "c")
           t))))
 
+(deftest session-note-closed-once
+  ;; 0.6.0: a backend's reader reports the other side's end once
+  (let ((conn (make-instance 'toy-connection)) (seen '()))
+    (setf (repl-event-listener conn) (lambda (kind data) (push (list kind data) seen)))
+    (ok (session-note-closed conn "gone"))
+    (ok (not (session-note-closed conn "again")))
+    (ok (not (repl-connected-p conn)))
+    (ok (equal seen '((:closed "gone"))))))
+
 (deftest connection-info-context-falls-back-to-package
   (ok (equal (connection-info-context (make-instance 'connection-info :package "CL-USER")) "CL-USER"))
   (ok (equal (connection-info-context (make-instance 'connection-info :context "/tmp" :language :shell))

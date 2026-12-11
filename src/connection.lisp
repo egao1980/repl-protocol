@@ -157,14 +157,22 @@ DEADLINE-STREAM-SHUTDOWN on every OS (io-socket 0.3.0)."
   ;; Thread boundary: any failure here (closed socket, bad frame, an SBCL
   ;; fd error after WIRE-CLOSE) ends the connection and is reported to
   ;; waiters through CLOSE-REASON instead of killing the thread.
-  (handler-case
-      (loop while (await-message conn)
-            do (dispatch-event conn (read-message (wire-stream conn))))
-    (error (e)
-      (bt2:with-lock-held ((wire-lock conn))
-        (setf (wire-closed conn) t
-              (wire-close-reason conn) (or (wire-close-reason conn) (princ-to-string e)))
-        (bt2:condition-broadcast (wire-cv conn))))))
+  (let ((reason (handler-case
+                    (progn (loop while (await-message conn)
+                                 do (dispatch-event conn (read-message (wire-stream conn))))
+                      "connection closed")
+                  (error (e) (princ-to-string e))))
+        (peer nil))
+    (bt2:with-lock-held ((wire-lock conn))
+      (unless (wire-closed conn)
+        (setf peer t
+              (wire-closed conn) t))
+      (setf (wire-close-reason conn) (or (wire-close-reason conn) reason))
+      (bt2:condition-broadcast (wire-cv conn)))
+    ;; 0.6.0: the image ended it (exited, socket closed): tell the listener
+    ;; once; a close by the client sends nothing
+    (when peer
+      (notify-listener conn :closed (wire-close-reason conn)))))
 
 (defun event-head (form)
   (and (consp form) (symbol-name-of (first form))))
