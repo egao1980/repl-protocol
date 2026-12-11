@@ -26,8 +26,11 @@ jobs:
               ros +Q -- "${CL_REPOSITORY_CLIENT_DIR%/}/roswell/cl-repo.ros" "$@"
           }
           paths='"repl-protocol.asd" "src" "tests"'
+          # install fetches lisp-mcp only; load pulls its deps (lisp-source-protocol, …)
           cl_repo install lisp-mcp:0.14.2
-          cl_repo ros -e '(asdf:load-system "lisp-mcp/check")' \
+          cl_repo load lisp-mcp/check
+          # no debugger: a load error must fail the step, not exit 0 at EOF
+          cl_repo ros -e "(sb-ext:disable-debugger)" -e "(asdf:load-system \"lisp-mcp/check\")" \
             -e "(lisp-mcp/check:main :args (list \"check\" \"--rules\" \"unused-variable,missing-in-package,missing-docstring,asd-missing-component\" $paths))"
-          cl_repo ros -e '(asdf:load-system "lisp-mcp/check")' \
+          cl_repo ros -e "(sb-ext:disable-debugger)" -e "(asdf:load-system \"lisp-mcp/check\")" \
             -e "(lisp-mcp/check:main :args (list \"format\" \"--check\" \"--diff\" $paths))"
