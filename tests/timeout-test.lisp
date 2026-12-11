@@ -113,7 +113,7 @@ NIL when every connect succeeded or failed otherwise."
              ;; the frame is cut short: the connection is gone
              (ok (not (repl-connected-p conn)))
              (ok (signals (wire-rex conn (list (wsym "T" "ECHO") 1) :timeout 2)
-                   'repl-connection-error)))
+                          'repl-connection-error)))
         (wire-close conn)))))
 
 (deftest slow-evaluation-succeeds-with-defaults

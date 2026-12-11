@@ -229,8 +229,8 @@ connection's prompt function, from another thread (the reader must go on)."
     (let ((fn (wire-prompt-function conn)))
       (bt2:make-thread (lambda ()
                          (ignoring-wire-errors
-                          (wire-send conn (list :emacs-return thread tag
-                                                (funcall fn kind thread tag prompt)))))
+                           (wire-send conn (list :emacs-return thread tag
+                                                 (funcall fn kind thread tag prompt)))))
                        :name "repl prompt"))))
 
 (defun dispatch-event (conn form)
@@ -246,9 +246,9 @@ connection's prompt function, from another thread (the reader must go on)."
            (if (member (first (gethash id (wire-pending conn))) '(nil :abandoned))
                (remhash id (wire-pending conn))
                (setf (gethash id (wire-pending conn))
-                 (if (and (consp value) (wire-symbol= (first value) "OK"))
-                     (list :ok (second value))
-                     (list :abort (and (consp value) (second value))))))))
+                     (if (and (consp value) (wire-symbol= (first value) "OK"))
+                         (list :ok (second value))
+                         (list :abort (and (consp value) (second value))))))))
         ("DEBUG"
          (let ((state (parse-debugger-event conn form)))
            (setf (wire-debuggers conn)
@@ -273,15 +273,15 @@ connection's prompt function, from another thread (the reader must go on)."
         ("PING"
          (destructuring-bind (thread tag) (rest form)
            (bt2:make-thread (lambda () (ignoring-wire-errors
-                                        (wire-send conn (list :emacs-pong thread tag))))
+                                         (wire-send conn (list :emacs-pong thread tag))))
                             :name "repl pong")))
         ("READ-STRING"
          (destructuring-bind (thread tag) (rest form)
            (let ((fn (wire-read-string-function conn)))
              (bt2:make-thread (lambda ()
                                 (ignoring-wire-errors
-                                 (wire-send conn (list :emacs-return-string thread tag
-                                                       (funcall fn thread tag)))))
+                                  (wire-send conn (list :emacs-return-string thread tag
+                                                        (funcall fn thread tag)))))
                               :name "repl read-string"))))
         ;; #10: an interactive restart or a prompt waits for this answer;
         ;; without one its thread hangs

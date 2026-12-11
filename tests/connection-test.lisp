@@ -259,7 +259,7 @@
                                    (lambda (port-file) (declare (ignore port-file))
                                      (list "(error \"no swank here 7c2e\")" "(sleep 600)"))
                                    :timeout 120)
-                                  nil)
+                             nil)
                (repl-protocol:repl-spawn-error (c) c))))
       (ok e "spawn-image signals REPL-SPAWN-ERROR")
       (ok (< (- (get-internal-real-time) start) (* 60 internal-time-units-per-second))
