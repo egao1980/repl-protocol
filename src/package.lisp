@@ -222,4 +222,5 @@
    #:session-leave-debugger
    #:session-require-debugger
    #:notify-listener
-   #:session-debuggers))
+   #:session-debuggers
+   #:session-note-closed))

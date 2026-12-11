@@ -58,6 +58,9 @@
                        ((string= op "LATE")
                         (bt2:make-thread (lambda () (sleep 0.5) (send (list :return (list :ok "late") id)))
                                          :name "fake late reply"))
+                       ((string= op "HANGUP")
+                        ;; 0.6.0: the image goes away without a reply
+                        (return))
                        ((string= op "SLOW") nil)
                        ((string= op "DELAY")
                         ;; a long evaluation: the reply comes after a few silent seconds
@@ -141,6 +144,29 @@
     (wire-close conn)
     (ok (wire-close conn))
     (ok (wire-close conn))))
+
+(deftest peer-close-sends-closed-once
+  ;; 0.6.0: the image ending the connection reaches the listener as :CLOSED, once
+  (with-fake-server (conn)
+    (let ((events '()) (lock (bt2:make-lock)))
+      (setf (repl-event-listener conn)
+            (lambda (kind data) (bt2:with-lock-held (lock) (push (list kind data) events))))
+      (ok (signals (wire-rex conn (list (wsym "T" "HANGUP")) :timeout 10) 'repl-connection-error))
+      (loop repeat 200
+            until (bt2:with-lock-held (lock) events)
+            do (sleep 0.01))
+      (ok (not (repl-connected-p conn)))
+      (wire-close conn)
+      (let ((closed (remove :closed (bt2:with-lock-held (lock) events) :key #'first :test-not #'eq)))
+        (ok (= 1 (length closed)))
+        (ok (stringp (second (first closed))))))))
+
+(deftest client-close-sends-no-closed
+  (with-fake-server (conn)
+    (let ((events '()))
+      (setf (repl-event-listener conn) (lambda (kind data) (push (list kind data) events)))
+      (wire-close conn)
+      (ok (null (assoc :closed events))))))
 
 (deftest find-program-on-path
   ;; a program that exists on every CI runner's PATH resolves to a full path
