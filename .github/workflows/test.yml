@@ -10,3 +10,24 @@ on:
 jobs:
   test:
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+
+  # #29: lisp-check from published lisp-mcp (pinned: formatter changes land on purpose)
+  # undefined-export off: restart names (egao1980/lisp-source-protocol#35)
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
+      - name: lisp-check
+        shell: bash
+        run: |
+          cl_repo() {
+            CL_REPOSITORY_CLIENT_DIR="$CL_REPOSITORY_DEST" \
+              ros +Q -- "${CL_REPOSITORY_CLIENT_DIR%/}/roswell/cl-repo.ros" "$@"
+          }
+          paths='"repl-protocol.asd" "src" "tests"'
+          cl_repo install lisp-mcp:0.14.2
+          cl_repo ros -e '(asdf:load-system "lisp-mcp/check")' \
+            -e "(lisp-mcp/check:main :args (list \"check\" \"--rules\" \"unused-variable,missing-in-package,missing-docstring,asd-missing-component\" $paths))"
+          cl_repo ros -e '(asdf:load-system "lisp-mcp/check")' \
+            -e "(lisp-mcp/check:main :args (list \"format\" \"--check\" \"--diff\" $paths))"

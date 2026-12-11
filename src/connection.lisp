@@ -41,7 +41,8 @@
                     :documentation "Called with (kind thread tag prompt) when the image asks the
 client a question: KIND :READ-FROM-MINIBUFFER (PROMPT, answer a string or NIL)
 or :Y-OR-N-P (answer T or NIL). NIL is what SLIME sends for C-g: the image
-gets no value, so an interactive restart or prompt fails at once.")))
+gets no value, so an interactive restart or prompt fails at once."))
+  (:documentation "A REPL-CONNECTION over a framed socket wire (Swank/Slynk style): a reader thread, pending requests and debugger states."))
 
 (defun connect-wire-stream (host port connect-timeout write-timeout)
   "IO-SOCKET:DEADLINE-STREAM to HOST:PORT. No read timeout: the reader thread
@@ -116,6 +117,7 @@ cause."
          () nil)))
 
 (defun wire-close (conn)
+  "Close CONN once: mark it closed, wake waiters, shut the socket down and join the reader thread."
   (unless (wire-closed conn)
     (bt2:with-lock-held ((wire-lock conn))
       (setf (wire-closed conn) t
@@ -314,6 +316,7 @@ connection's prompt function, from another thread (the reader must go on)."
 ;;; Requests
 
 (defun wire-latest-debugger (conn)
+  "The newest DEBUGGER-STATE of CONN, or NIL."
   (bt2:with-lock-held ((wire-lock conn))
     (first (wire-debuggers conn))))
 

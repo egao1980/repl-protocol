@@ -66,6 +66,7 @@ describes behaviour.")
   (mapcar #'first *capabilities*))
 
 (defun capability-description (capability)
+  "One-line description of CAPABILITY from *CAPABILITIES*, or NIL."
   (second (assoc capability *capabilities*)))
 
 (defun capability-operations (capability)
@@ -83,6 +84,7 @@ plain sh).")
   (:method ((connection repl-connection)) '()))
 
 (defun repl-capability-p (connection capability)
+  "True when CONNECTION reports CAPABILITY in REPL-CAPABILITIES."
   (and (member capability (repl-capabilities connection)) t))
 
 (defun require-capability (connection capability &optional (operation capability))

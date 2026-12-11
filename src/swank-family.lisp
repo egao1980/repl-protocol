@@ -22,6 +22,7 @@
       x))
 
 (defun rpc (conn operation &rest args)
+  "Wire form calling the server's OPERATION with ARGS, each quoted."
   (cons (rpc-symbol conn operation) (mapcar #'quote-arg args)))
 
 (defun cl-form (name &rest args)
@@ -114,6 +115,7 @@
               state))))
 
 (defun call-with-result (conn form parser &key package (thread t) (timeout *repl-timeout*))
+  "Send FORM with WIRE-REX and turn the reply into a result: PARSER on a value, else an aborted EVAL-RESULT or a DEBUGGER-STATE."
   (multiple-value-bind (status value) (wire-rex conn form :package package :thread thread :timeout timeout)
     (result-from conn status value parser)))
 

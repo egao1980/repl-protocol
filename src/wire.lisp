@@ -226,6 +226,7 @@ T, keywords and WIRE-SYMBOLs are allowed."
         (t (error 'repl-protocol-error :message (format nil "cannot send ~S" form)))))
 
 (defun wire-form-string (form)
+  "FORM printed in the wire syntax, as a string."
   (with-output-to-string (s) (write-wire-form form s)))
 
 ;;; Framing
@@ -237,6 +238,7 @@ T, keywords and WIRE-SYMBOLs are allowed."
     (concatenate '(vector (unsigned-byte 8)) header payload)))
 
 (defun write-message (stream form)
+  "Write FORM to STREAM as one framed message and flush."
   (write-sequence (encode-message form) stream)
   (finish-output stream))
 
