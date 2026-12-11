@@ -10,7 +10,8 @@
    (line :initarg :line :initform nil :reader source-location-line)
    (snippet :initarg :snippet :initform nil :reader source-location-snippet)
    (error :initarg :error :initform nil :reader source-location-error
-          :documentation "Why the location is unknown, as reported by the image.")))
+          :documentation "Why the location is unknown, as reported by the image."))
+  (:documentation "Where a definition or note lives: FILE, POSITION, LINE and a SNIPPET, or ERROR when unknown."))
 
 (defmethod print-object ((l source-location) stream)
   (print-unreadable-object (l stream :type t)
@@ -29,7 +30,8 @@
    (package :initarg :package :initform nil :reader connection-info-package)
    (context :initarg :context :initform nil
             :documentation "Current eval context when it is not a package.")
-   (server-version :initarg :server-version :initform nil :reader connection-info-server-version)))
+   (server-version :initarg :server-version :initform nil :reader connection-info-server-version))
+  (:documentation "What the attached image reports about itself: PID, language, implementation, version, features, current package."))
 
 (defun connection-info-context (info)
   "Current eval context: the package for Lisp, else what the backend reported."
@@ -49,7 +51,8 @@
    (entry :initarg :entry :initform nil :reader eval-result-entry
           :documentation "History entry of a channel evaluation: value I is #v<entry>:<I>.")
    (aborted :initarg :aborted :initform nil :reader eval-result-aborted-p)
-   (reason :initarg :reason :initform nil :reader eval-result-reason)))
+   (reason :initarg :reason :initform nil :reader eval-result-reason))
+  (:documentation "An evaluation's printed VALUES and OUTPUT, or ABORTED-P with a REASON."))
 
 (defmethod print-object ((r eval-result) stream)
   (print-unreadable-object (r stream :type t)
@@ -60,17 +63,20 @@
 (defclass restart-info ()
   ((index :initarg :index :reader restart-info-index)
    (name :initarg :name :reader restart-info-name)
-   (description :initarg :description :reader restart-info-description)))
+   (description :initarg :description :reader restart-info-description))
+  (:documentation "One restart offered by a DEBUGGER-STATE: INDEX, NAME, DESCRIPTION."))
 
 (defclass frame-info ()
   ((index :initarg :index :reader frame-info-index)
    (description :initarg :description :reader frame-info-description)
-   (restartable :initarg :restartable :initform nil :reader frame-info-restartable-p)))
+   (restartable :initarg :restartable :initform nil :reader frame-info-restartable-p))
+  (:documentation "One backtrace frame: INDEX, printed DESCRIPTION, RESTARTABLE-P."))
 
 (defclass frame-local ()
   ((name :initarg :name :reader frame-local-name)
    (id :initarg :id :initform 0 :reader frame-local-id)
-   (value :initarg :value :reader frame-local-value)))
+   (value :initarg :value :reader frame-local-value))
+  (:documentation "A local variable of a frame: NAME, ID among same-named locals, printed VALUE."))
 
 (defclass debugger-state ()
   ((thread :initarg :thread :reader debugger-state-thread)
@@ -97,12 +103,14 @@ decides what to do (invoke a restart, inspect frames, …)."))
   ((kind :initarg :kind :reader inspector-part-kind :type (member :text :value :action))
    (text :initarg :text :reader inspector-part-text)
    (index :initarg :index :initform nil :reader inspector-part-index
-          :documentation "Part or action index for :VALUE / :ACTION parts.")))
+          :documentation "Part or action index for :VALUE / :ACTION parts."))
+  (:documentation "One line of an INSPECTOR-VIEW: text, an inspectable value or an action."))
 
 (defclass inspector-view ()
   ((title :initarg :title :reader inspector-view-title)
    (id :initarg :id :initform nil :reader inspector-view-id)
-   (parts :initarg :parts :initform '() :reader inspector-view-parts)))
+   (parts :initarg :parts :initform '() :reader inspector-view-parts))
+  (:documentation "The inspector's current object: TITLE, ID and its INSPECTOR-PARTs."))
 
 (defmethod print-object ((v inspector-view) stream)
   (print-unreadable-object (v stream :type t)
@@ -112,7 +120,8 @@ decides what to do (invoke a restart, inspect frames, …)."))
   ((severity :initarg :severity :reader compiler-note-severity
              :documentation "Keyword such as :ERROR :WARNING :STYLE-WARNING :NOTE.")
    (message :initarg :message :reader compiler-note-message)
-   (location :initarg :location :initform nil :reader compiler-note-location)))
+   (location :initarg :location :initform nil :reader compiler-note-location))
+  (:documentation "A compiler diagnostic: SEVERITY, MESSAGE and its source LOCATION."))
 
 (defclass compile-result ()
   ((success :initarg :success :reader compile-result-success-p)
@@ -121,7 +130,8 @@ decides what to do (invoke a restart, inspect frames, …)."))
    (fasl :initarg :fasl :initform nil :reader compile-result-fasl
          :documentation "Fasl written by a file compilation, when there is one.")
    (loaded :initarg :loaded :initform nil :accessor compile-result-loaded-p
-           :documentation "True once the fasl was loaded into the image.")))
+           :documentation "True once the fasl was loaded into the image."))
+  (:documentation "Outcome of a compilation: SUCCESS-P, NOTES, DURATION, FASL and LOADED-P."))
 
 (defmethod print-object ((r compile-result) stream)
   (print-unreadable-object (r stream :type t)
@@ -130,17 +140,20 @@ decides what to do (invoke a restart, inspect frames, …)."))
 
 (defclass xref-entry ()
   ((name :initarg :name :reader xref-entry-name)
-   (location :initarg :location :initform nil :reader xref-entry-location)))
+   (location :initarg :location :initform nil :reader xref-entry-location))
+  (:documentation "A cross-reference or definition: NAME (specifier) and its SOURCE-LOCATION."))
 
 (defclass thread-info ()
   ((index :initarg :index :reader thread-info-index)
    (id :initarg :id :initform nil :reader thread-info-id)
    (name :initarg :name :reader thread-info-name)
-   (status :initarg :status :initform nil :reader thread-info-status)))
+   (status :initarg :status :initform nil :reader thread-info-status))
+  (:documentation "A thread in the image: INDEX for the protocol, ID, NAME, STATUS."))
 
 (defclass repl-event ()
   ((kind :initarg :kind :reader repl-event-kind)
-   (data :initarg :data :initform nil :reader repl-event-data)))
+   (data :initarg :data :initform nil :reader repl-event-data))
+  (:documentation "A wire event no request claimed: KIND and DATA."))
 
 (defclass repl-channel ()
   ((connection :initarg :connection :reader repl-channel-connection)

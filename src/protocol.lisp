@@ -35,7 +35,7 @@ trips it.")
 (defgeneric repl-disconnect (connection &key kill)
   (:documentation "Close CONNECTION; with KILL also stop a spawned image."))
 
-(defgeneric repl-connected-p (connection))
+(defgeneric repl-connected-p (connection) (:documentation "True while CONNECTION's wire is open."))
 
 (defgeneric repl-connection-info (connection)
   (:documentation "→ CONNECTION-INFO."))
@@ -63,10 +63,10 @@ DEBUGGER-STATE when evaluation entered the debugger."))
 (defgeneric repl-debugger-state (connection)
   (:documentation "Innermost active DEBUGGER-STATE, or NIL."))
 
-(defgeneric repl-backtrace (connection &key start end))
-(defgeneric repl-frame-locals (connection frame))
-(defgeneric repl-frame-source (connection frame))
-(defgeneric repl-eval-in-frame (connection frame string &key package))
+(defgeneric repl-backtrace (connection &key start end) (:documentation "Frames START (default 0) below END of the debugger's thread. → list of FRAME-INFO."))
+(defgeneric repl-frame-locals (connection frame) (:documentation "Local variables of frame index FRAME. → list of FRAME-LOCAL."))
+(defgeneric repl-frame-source (connection frame) (:documentation "Source of frame index FRAME. → SOURCE-LOCATION."))
+(defgeneric repl-eval-in-frame (connection frame string &key package) (:documentation "Evaluate STRING in the lexical scope of frame index FRAME. → EVAL-RESULT."))
 
 (defgeneric repl-invoke-restart (connection restart &key level)
   (:documentation "Invoke restart index RESTART of debugger LEVEL (default innermost).
@@ -77,8 +77,8 @@ DEBUGGER-STATE when evaluation entered the debugger."))
 (default), :NEXT or :OUT. Returns like REPL-INVOKE-RESTART: the next stepper
 stop as a DEBUGGER-STATE, or the request's result."))
 
-(defgeneric repl-return-from-frame (connection frame string))
-(defgeneric repl-restart-frame (connection frame))
+(defgeneric repl-return-from-frame (connection frame string) (:documentation "Return the value of STRING, evaluated in the image, from frame index FRAME."))
+(defgeneric repl-restart-frame (connection frame) (:documentation "Re-enter frame index FRAME with its original arguments."))
 
 ;;; Inspector
 
@@ -88,21 +88,21 @@ stop as a DEBUGGER-STATE, or the request's result."))
 (defgeneric repl-inspect (connection string &key package)
   (:documentation "Evaluate STRING and inspect the value. → INSPECTOR-VIEW."))
 
-(defgeneric repl-inspect-part (connection index))
-(defgeneric repl-inspector-action (connection index))
-(defgeneric repl-inspector-pop (connection))
-(defgeneric repl-inspector-next (connection))
-(defgeneric repl-inspect-frame-var (connection frame var))
-(defgeneric repl-inspect-condition (connection))
+(defgeneric repl-inspect-part (connection index) (:documentation "Inspect part INDEX of the current inspector view. → INSPECTOR-VIEW."))
+(defgeneric repl-inspector-action (connection index) (:documentation "Run action INDEX of the current inspector view. → INSPECTOR-VIEW."))
+(defgeneric repl-inspector-pop (connection) (:documentation "Go back to the previous inspected object. → INSPECTOR-VIEW or NIL."))
+(defgeneric repl-inspector-next (connection) (:documentation "Go forward again after REPL-INSPECTOR-POP. → INSPECTOR-VIEW or NIL."))
+(defgeneric repl-inspect-frame-var (connection frame var) (:documentation "Inspect local VAR (index) of frame index FRAME. → INSPECTOR-VIEW."))
+(defgeneric repl-inspect-condition (connection) (:documentation "Inspect the condition that entered the debugger. → INSPECTOR-VIEW."))
 
 ;;; Introspection
 
-(defgeneric repl-describe (connection name &key package))
-(defgeneric repl-documentation (connection name &key package))
-(defgeneric repl-arglist (connection name &key package))
-(defgeneric repl-apropos (connection pattern &key package external-only))
-(defgeneric repl-completions (connection prefix &key package))
-(defgeneric repl-macroexpand (connection string &key package all))
+(defgeneric repl-describe (connection name &key package) (:documentation "DESCRIBE output for symbol NAME, read in PACKAGE. → string."))
+(defgeneric repl-documentation (connection name &key package) (:documentation "Documentation strings of symbol NAME, read in PACKAGE. → string."))
+(defgeneric repl-arglist (connection name &key package) (:documentation "Lambda list of operator NAME, read in PACKAGE. → string or NIL."))
+(defgeneric repl-apropos (connection pattern &key package external-only) (:documentation "Symbols matching PATTERN, in PACKAGE or all packages; EXTERNAL-ONLY limits them to exported ones."))
+(defgeneric repl-completions (connection prefix &key package) (:documentation "Completions of symbol-name PREFIX in PACKAGE, as the backend reports them."))
+(defgeneric repl-macroexpand (connection string &key package all) (:documentation "Macroexpand the form in STRING once, or fully with ALL. → string."))
 
 (defgeneric repl-xref (connection type name &key package)
   (:documentation "TYPE is one of :CALLS :REFERENCES :BINDS :SETS :MACROEXPANDS
@@ -113,8 +113,8 @@ stop as a DEBUGGER-STATE, or the request's result."))
 
 ;;; Threads
 
-(defgeneric repl-list-threads (connection))
-(defgeneric repl-kill-thread (connection index))
+(defgeneric repl-list-threads (connection) (:documentation "Threads of the image. → list of THREAD-INFO."))
+(defgeneric repl-kill-thread (connection index) (:documentation "Kill the thread at INDEX of the last REPL-LIST-THREADS."))
 
 ;;; Context
 ;;;
@@ -165,7 +165,7 @@ for #v references) or DEBUGGER-STATE."))
 (defgeneric repl-channel-inspect (channel entry &optional index)
   (:documentation "Inspect value INDEX (default 0) of history ENTRY. → INSPECTOR-VIEW."))
 
-(defgeneric repl-close-channel (channel))
+(defgeneric repl-close-channel (channel) (:documentation "Close CHANNEL and stop its thread in the image."))
 
 (defgeneric repl-indentation (connection)
   (:documentation "Indentation hints sent by the image: alist of name → spec."))

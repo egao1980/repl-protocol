@@ -114,7 +114,7 @@ so READ-FROM-STRING on it can only return a number."
                                          do (let ((d (next)))
                                               (when (char= d #\\) (setf d (next)))
                                               (write-char d out) (incf i)))
-                                   (when (< pos len) (next)))
+                               (when (< pos len) (next)))
                               (#\: (push i markers) (write-char c out) (incf i))
                               (t (write-char (char-upcase c) out) (incf i)))))
                  (values (get-output-stream-string out) (nreverse markers))))
@@ -185,10 +185,10 @@ so READ-FROM-STRING on it can only return a number."
 (defun write-symbol-name (name stream)
   (if (symbol-token-needs-escape-p name)
       (progn (write-char #\| stream)
-             (loop for c across name
-                   do (when (find c "|\\") (write-char #\\ stream))
-                      (write-char c stream))
-             (write-char #\| stream))
+        (loop for c across name
+              do (when (find c "|\\") (write-char #\\ stream))
+                 (write-char c stream))
+        (write-char #\| stream))
       (write-string name stream)))
 
 (defun write-wire-form (form stream)
@@ -226,6 +226,7 @@ T, keywords and WIRE-SYMBOLs are allowed."
         (t (error 'repl-protocol-error :message (format nil "cannot send ~S" form)))))
 
 (defun wire-form-string (form)
+  "FORM printed in the wire syntax, as a string."
   (with-output-to-string (s) (write-wire-form form s)))
 
 ;;; Framing
@@ -237,6 +238,7 @@ T, keywords and WIRE-SYMBOLs are allowed."
     (concatenate '(vector (unsigned-byte 8)) header payload)))
 
 (defun write-message (stream form)
+  "Write FORM to STREAM as one framed message and flush."
   (write-sequence (encode-message form) stream)
   (finish-output stream))
 

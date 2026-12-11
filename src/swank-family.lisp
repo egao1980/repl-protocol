@@ -22,6 +22,7 @@
       x))
 
 (defun rpc (conn operation &rest args)
+  "Wire form calling the server's OPERATION with ARGS, each quoted."
   (cons (rpc-symbol conn operation) (mapcar #'quote-arg args)))
 
 (defun cl-form (name &rest args)
@@ -86,12 +87,12 @@
                                                (make-instance 'inspector-part :kind :text :text part))
                                               ((wire-symbol= (first part) "VALUE")
                                                (make-instance 'inspector-part :kind :value
-                                                              :text (second part) :index (third part)))
+                                                                              :text (second part) :index (third part)))
                                               ((wire-symbol= (first part) "ACTION")
                                                (make-instance 'inspector-part :kind :action
-                                                              :text (second part) :index (third part)))
+                                                                              :text (second part) :index (third part)))
                                               (t (make-instance 'inspector-part :kind :text
-                                                                :text (wire-name-string (second part)))))))))
+                                                                                :text (wire-name-string (second part)))))))))
 
 (defun parse-xrefs (form)
   (when (listp form)
@@ -114,6 +115,7 @@
               state))))
 
 (defun call-with-result (conn form parser &key package (thread t) (timeout *repl-timeout*))
+  "Send FORM with WIRE-REX and turn the reply into a result: PARSER on a value, else an aborted EVAL-RESULT or a DEBUGGER-STATE."
   (multiple-value-bind (status value) (wire-rex conn form :package package :thread thread :timeout timeout)
     (result-from conn status value parser)))
 
@@ -169,8 +171,8 @@
   ;; Sent without waiting (no pending entry): its reply is dropped.
   (when (equal (wire-connection-rpc-package conn) "SWANK")
     (ignoring-wire-errors
-     (wire-send conn (list :emacs-rex (isolate-input-form conn) "COMMON-LISP-USER" t
-                           (bt2:with-lock-held ((wire-lock conn)) (incf (wire-next-id conn))))))))
+      (wire-send conn (list :emacs-rex (isolate-input-form conn) "COMMON-LISP-USER" t
+                            (bt2:with-lock-held ((wire-lock conn)) (incf (wire-next-id conn))))))))
 
 (defmethod repl-connection-info ((conn swank-family-connection))
   (let* ((plist (wire-call conn (rpc conn :connection-info)))
@@ -539,7 +541,7 @@ it: ask for the mode until it is no longer :DROP. A backend without the
     (unless (repl-channel-closed-p channel)
       (setf (repl-channel-closed-p channel) t)
       (ignoring-wire-errors
-       (wire-send conn (list :emacs-channel-send (repl-channel-id channel) (list :teardown))))
+        (wire-send conn (list :emacs-channel-send (repl-channel-id channel) (list :teardown))))
       (bt2:with-lock-held ((wire-lock conn))
         (remhash (repl-channel-remote-id channel) (wire-channels conn)))
       ;; shut down only: the output thread is blocked reading and closes it

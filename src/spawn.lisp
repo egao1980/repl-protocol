@@ -69,9 +69,9 @@ can start an image for."
        t))
 
 (defun project-image-command (directory &key (command *default-image-command*)
-                                             (cl-repo (multiple-value-bind (path found)
-                                                          (find-program *cl-repo-program*)
-                                                        (and found path))))
+                                          (cl-repo (multiple-value-bind (path found)
+                                                    (find-program *cl-repo-program*)
+                                                    (and found path))))
   "The command a spawned image for project DIRECTORY runs. When DIRECTORY is a
 cl-repo project (CL-REPO-PROJECT-P) and CL-REPO (the CLI's path, found on PATH
 by default) is given, COMMAND runs as `cl-repo run -- COMMAND`: cl-repo syncs

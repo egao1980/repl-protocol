@@ -98,6 +98,7 @@
     (:channels ,(lambda () (repl-open-channel conn)))))
 
 (defun run-capability-conformance (conn phrases)
+  "Rove checks for every capability CONN reports, plus REPL-NOT-SUPPORTED for the rest. PHRASES is a plist of runtime source snippets (see *LISP-PHRASES*)."
   (let* ((caps (repl-capabilities conn))
          (value (getf phrases :value))
          (alive (first value)))
@@ -331,6 +332,7 @@
   "Phrases for a Common Lisp image.")
 
 (defun run-conformance (conn)
+  "Full Rove conformance suite for a backend CONN attached to a live Lisp image."
   (abort-debugger conn)
   (testing "capabilities: the full Lisp set"
     (ok (null (set-difference '(:eval :output :interrupt :eval-context :namespaces :load-unit

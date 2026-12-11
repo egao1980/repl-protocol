@@ -41,7 +41,8 @@
                     :documentation "Called with (kind thread tag prompt) when the image asks the
 client a question: KIND :READ-FROM-MINIBUFFER (PROMPT, answer a string or NIL)
 or :Y-OR-N-P (answer T or NIL). NIL is what SLIME sends for C-g: the image
-gets no value, so an interactive restart or prompt fails at once.")))
+gets no value, so an interactive restart or prompt fails at once."))
+  (:documentation "A REPL-CONNECTION over a framed socket wire (Swank/Slynk style): a reader thread, pending requests and debugger states."))
 
 (defun connect-wire-stream (host port connect-timeout write-timeout)
   "IO-SOCKET:DEADLINE-STREAM to HOST:PORT. No read timeout: the reader thread
@@ -116,6 +117,7 @@ cause."
          () nil)))
 
 (defun wire-close (conn)
+  "Close CONN once: mark it closed, wake waiters, shut the socket down and join the reader thread."
   (unless (wire-closed conn)
     (bt2:with-lock-held ((wire-lock conn))
       (setf (wire-closed conn) t
@@ -229,8 +231,8 @@ connection's prompt function, from another thread (the reader must go on)."
     (let ((fn (wire-prompt-function conn)))
       (bt2:make-thread (lambda ()
                          (ignoring-wire-errors
-                          (wire-send conn (list :emacs-return thread tag
-                                                (funcall fn kind thread tag prompt)))))
+                           (wire-send conn (list :emacs-return thread tag
+                                                 (funcall fn kind thread tag prompt)))))
                        :name "repl prompt"))))
 
 (defun dispatch-event (conn form)
@@ -246,9 +248,9 @@ connection's prompt function, from another thread (the reader must go on)."
            (if (member (first (gethash id (wire-pending conn))) '(nil :abandoned))
                (remhash id (wire-pending conn))
                (setf (gethash id (wire-pending conn))
-                 (if (and (consp value) (wire-symbol= (first value) "OK"))
-                     (list :ok (second value))
-                     (list :abort (and (consp value) (second value))))))))
+                     (if (and (consp value) (wire-symbol= (first value) "OK"))
+                         (list :ok (second value))
+                         (list :abort (and (consp value) (second value))))))))
         ("DEBUG"
          (let ((state (parse-debugger-event conn form)))
            (setf (wire-debuggers conn)
@@ -273,15 +275,15 @@ connection's prompt function, from another thread (the reader must go on)."
         ("PING"
          (destructuring-bind (thread tag) (rest form)
            (bt2:make-thread (lambda () (ignoring-wire-errors
-                                        (wire-send conn (list :emacs-pong thread tag))))
+                                         (wire-send conn (list :emacs-pong thread tag))))
                             :name "repl pong")))
         ("READ-STRING"
          (destructuring-bind (thread tag) (rest form)
            (let ((fn (wire-read-string-function conn)))
              (bt2:make-thread (lambda ()
                                 (ignoring-wire-errors
-                                 (wire-send conn (list :emacs-return-string thread tag
-                                                       (funcall fn thread tag)))))
+                                  (wire-send conn (list :emacs-return-string thread tag
+                                                        (funcall fn thread tag)))))
                               :name "repl read-string"))))
         ;; #10: an interactive restart or a prompt waits for this answer;
         ;; without one its thread hangs
@@ -314,6 +316,7 @@ connection's prompt function, from another thread (the reader must go on)."
 ;;; Requests
 
 (defun wire-latest-debugger (conn)
+  "The newest DEBUGGER-STATE of CONN, or NIL."
   (bt2:with-lock-held ((wire-lock conn))
     (first (wire-debuggers conn))))
 

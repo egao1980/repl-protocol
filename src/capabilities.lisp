@@ -24,7 +24,7 @@
     (:patch-live-frame "A frame can be re-entered with redefined code")
     ;; debug
     (:break-on-error "An error stops as a DEBUGGER-STATE with live frames"
-     repl-invoke-restart)
+                     repl-invoke-restart)
     (:backtrace "Frames of the stopped thread" repl-backtrace)
     (:frame-locals "Local variables of a frame" repl-frame-locals)
     (:frame-source "Source location of a frame" repl-frame-source)
@@ -36,7 +36,7 @@
     (:return-from-frame "Return a value from a frame" repl-return-from-frame)
     ;; inspect
     (:inspect "Walk a value's parts"
-     repl-inspect repl-inspect-result repl-inspect-part repl-inspector-pop repl-inspector-next)
+              repl-inspect repl-inspect-result repl-inspect-part repl-inspector-pop repl-inspector-next)
     (:inspect-actions "Inspector views offer actions" repl-inspector-action)
     (:inspect-frame-var "Inspect a frame's local" repl-inspect-frame-var)
     (:inspect-condition "Inspect the error that stopped the thread" repl-inspect-condition)
@@ -66,6 +66,7 @@ describes behaviour.")
   (mapcar #'first *capabilities*))
 
 (defun capability-description (capability)
+  "One-line description of CAPABILITY from *CAPABILITIES*, or NIL."
   (second (assoc capability *capabilities*)))
 
 (defun capability-operations (capability)
@@ -83,6 +84,7 @@ plain sh).")
   (:method ((connection repl-connection)) '()))
 
 (defun repl-capability-p (connection capability)
+  "True when CONNECTION reports CAPABILITY in REPL-CAPABILITIES."
   (and (member capability (repl-capabilities connection)) t))
 
 (defun require-capability (connection capability &optional (operation capability))
