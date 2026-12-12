@@ -65,14 +65,27 @@
    (name :initarg :name :reader restart-info-name)
    (description :initarg :description :reader restart-info-description)
    (arguments :initarg :arguments :initform nil :accessor restart-info-arguments-slot
-              :documentation "NIL until the backend has checked; see RESTART-INFO-ARGUMENTS."))
-  (:documentation "One restart offered by a DEBUGGER-STATE: INDEX, NAME, DESCRIPTION, and
-whether it takes arguments (RESTART-INFO-ARGUMENTS)."))
+              :documentation "NIL until the backend has checked; see RESTART-INFO-ARGUMENTS.")
+   (interactive :initarg :interactive :initform :unknown :accessor restart-info-interactive-slot
+                :documentation "T, NIL or :UNKNOWN; see RESTART-INFO-INTERACTIVE-P."))
+  (:documentation "One restart offered by a DEBUGGER-STATE: INDEX, NAME, DESCRIPTION,
+whether it takes arguments (RESTART-INFO-ARGUMENTS) and whether it reads them
+itself (RESTART-INFO-INTERACTIVE-P)."))
 
 (defun restart-info-arguments (restart)
-  "Whether RESTART takes arguments: :NONE, :SOME, or :UNKNOWN when the backend
-or the Lisp cannot tell. Pass them with REPL-INVOKE-RESTART's :ARGUMENTS."
+  "Whether RESTART takes arguments: :SOME when it has a required parameter or
+an :INTERACTIVE reader, :NONE when it can be invoked with none (only &OPTIONAL /
+&REST, as Slynk's ABORT), :UNKNOWN when the backend or the Lisp cannot tell.
+Pass them with REPL-INVOKE-RESTART's :ARGUMENTS."
   (or (restart-info-arguments-slot restart) :unknown))
+
+(defun restart-info-interactive-p (restart)
+  "Whether RESTART has its own :INTERACTIVE reader: T, NIL, or :UNKNOWN when the
+backend or the Lisp cannot tell. A plain REPL-INVOKE-RESTART runs that reader,
+which asks for each value with the restart's own prompt (on Swank and Slynk a
+:READ-FROM-MINIBUFFER question). A restart that takes arguments without a
+reader needs REPL-INVOKE-RESTART's :ARGUMENTS."
+  (restart-info-interactive-slot restart))
 
 (defclass frame-info ()
   ((index :initarg :index :reader frame-info-index)
