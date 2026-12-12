@@ -34,6 +34,25 @@
                         (send (list :debug-return 1 1 nil))
                         (send (list :return (list :abort "restarted") pending-debug))
                         (send (list :return (list :ok nil) id)))
+                       ((or (string= op "RESTART-FRAME")
+                            (and (string= op "EVAL-IN-FRAME") (search "restart-frame" (second form))))
+                        ;; #25: the frame is re-entered: the request that asked aborts, the
+                        ;; level closes, and the interrupted request goes on to its reply
+                        (send (list :return (list :abort nil) id))
+                        (send (list :debug-return 1 1 nil))
+                        (send (list :return (list :ok (list "" (list "7") 1)) pending-debug)))
+                       ((string= op "EVAL-IN-FRAME")
+                        (send (list :return (list :ok "42") id)))
+                       ((string= op "APPLY")
+                        ;; #41: a restart invoked with arguments; the interrupted request
+                        ;; returns the argument forms it was sent
+                        (send (list :debug-return 1 1 nil))
+                        (send (list :return (list :ok (list "" (remove-if-not #'stringp (alexandria:flatten form)) 1))
+                                    pending-debug))
+                        (send (list :return (list :abort nil) id)))
+                       ((string= op "FUNCALL")
+                        ;; #41: which restarts of the level take arguments
+                        (send (list :return (list :ok (list "NONE" "SOME")) id)))
                        ((string= op "ASK")
                         ;; #10: the image asks a question; the client must answer it
                         (send (list (if (equal (second form) "yn") :y-or-n-p :read-from-minibuffer)
@@ -320,6 +339,71 @@
     (ok (equal (eval-result-values (repl-eval conn "1" :thread nil :timeout 5)) '("T")))
     (ok (equal (eval-result-values (repl-eval conn "1" :thread 7 :timeout 5)) '("7")))
     (ok (equal (eval-result-values (repl-eval conn "1" :thread :repl-thread :timeout 5)) '(":REPL-THREAD")))))
+
+(defclass debugger-test-connection (repl-protocol::swank-family-connection) ())
+
+(defmethod rpc-symbol ((conn debugger-test-connection) operation)
+  (case operation
+    (:invoke-restart (wsym "T" "RESTART"))
+    (:eval-in-frame (wsym "T" "EVAL-IN-FRAME"))
+    ((:restart-frame :return-from-frame) (wsym "T" "RESTART-FRAME"))
+    (t (error 'repl-protocol-error :message (format nil "no RPC for ~S" operation)))))
+
+(defun fail-request (conn)
+  "Enter the fake debugger the way REPL-EVAL does. → DEBUGGER-STATE."
+  (call-with-result conn (list (wsym "T" "FAIL")) #'repl-protocol::parse-eval-values :timeout 5))
+
+(deftest restart-with-arguments
+  ;; #41: argument forms go to the restart; the resumed request's result comes back
+  (with-fake-server (conn 'debugger-test-connection)
+    (let ((state (fail-request conn)))
+      (ok (typep state 'debugger-state))
+      (ok (equal (mapcar #'restart-info-arguments (debugger-state-restarts state)) '(:none :some))
+          "the level says which restarts take arguments")
+      (let ((r (repl-invoke-restart conn 1 :arguments '("(+ 40 2)" "'x") :package "KEYWORD")))
+        (ok (typep r 'eval-result))
+        (ok (equal (eval-result-values r) '("(+ 40 2)" "'x"))))
+      (ok (null (repl-debugger-state conn))))
+    (fail-request conn)
+    (ok (signals (repl-invoke-restart conn 5 :arguments '("1")) 'repl-invalid-restart))
+    (ok (eval-result-aborted-p (repl-invoke-restart conn 0)) "a plain restart still works")))
+
+(deftest restart-info-arguments-default
+  ;; #41: a backend that cannot tell says :UNKNOWN
+  (ok (eq (restart-info-arguments (make-instance 'restart-info :index 0 :name "ABORT" :description "x"))
+          :unknown)))
+
+(deftest pending-debugger-levels
+  ;; #27: every pending level, innermost first
+  (with-fake-server (conn 'debugger-test-connection)
+    (ok (null (repl-debugger-states conn)))
+    (let ((state (fail-request conn)))
+      (let ((states (repl-debugger-states conn)))
+        (ok (equal states (list state)))
+        (setf (cdr (last states)) (list :junk))
+        (ok (equal (repl-debugger-states conn) (list state)) "a fresh list"))
+      (repl-invoke-restart conn 0)
+      (ok (null (repl-debugger-states conn))))))
+
+(deftest resumed-request-is-followed
+  ;; #25: a frame restarted by code in the frame, or by REPL-RESTART-FRAME,
+  ;; gives the resumed request's outcome, not an abort
+  (with-fake-server (conn 'debugger-test-connection)
+    (fail-request conn)
+    (let ((r (repl-eval-in-frame conn 0 "(restart-frame 0)")))
+      (ok (typep r 'eval-result))
+      (ok (and (typep r 'eval-result) (equal (eval-result-values r) '("7")))))
+    (ok (null (repl-debugger-state conn)))
+    (fail-request conn)
+    (let ((r (repl-restart-frame conn 0)))
+      (ok (and (typep r 'eval-result) (equal (eval-result-values r) '("7")))))
+    (fail-request conn)
+    (let ((r (repl-return-from-frame conn 0 "7")))
+      (ok (and (typep r 'eval-result) (equal (eval-result-values r) '("7")))))
+    (let ((state (fail-request conn)))
+      (ok (equal (repl-eval-in-frame conn 0 "(+ 40 2)") "42") "a plain frame eval is unchanged")
+      (ok (eq (repl-debugger-state conn) state) "and the level stays"))
+    (ok (eval-result-aborted-p (repl-invoke-restart conn 0)))))
 
 (deftest prompts-get-an-answer
   ;; #10: :read-from-minibuffer / :y-or-n-p are answered, NIL (C-g) by default

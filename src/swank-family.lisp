@@ -106,13 +106,60 @@
   (destructuring-bind (output printed &optional id) value
     (make-instance 'eval-result :output output :values printed :id id)))
 
+(defparameter +restart-arguments-classifier+
+  "(cl:lambda (#1=#:restarts)
+  (cl:mapcar
+   (cl:lambda (#2=#:r)
+     (cl:let ((#3=#:lambda-list
+                #+sbcl (cl:handler-case
+                           (sb-kernel:%fun-lambda-list
+                            (sb-kernel:%fun-fun (sb-kernel::restart-function #2#)))
+                         (cl:error () :unknown))
+                #-sbcl :unknown)
+              (#4=#:interactive
+                #+sbcl (cl:ignore-errors (sb-kernel::restart-interactive-function #2#))
+                #-sbcl cl:nil))
+       (cl:cond ((cl:null #2#) \"UNKNOWN\")
+                (#4# \"SOME\")
+                ((cl:listp #3#) (cl:if #3# \"SOME\" \"NONE\"))
+                ((cl:member (cl:restart-name #2#) '(cl:use-value cl:store-value)) \"SOME\")
+                ((cl:member (cl:restart-name #2#) '(cl:abort cl:continue cl:muffle-warning)) \"NONE\")
+                (cl:t \"UNKNOWN\"))))
+   #1#))"
+  "Read and run in the image: restarts → \"NONE\", \"SOME\" or \"UNKNOWN\" each.
+An :INTERACTIVE reader means arguments; else the lambda list where the Lisp
+keeps it (SBCL), else what CLHS says of the standard restarts.")
+
+(defun note-restart-arguments (conn state)
+  "Ask the image which of STATE's restarts take arguments (RESTART-INFO-ARGUMENTS),
+once, in the debugger's thread. No answer leaves :UNKNOWN. → STATE."
+  (let ((restarts (debugger-state-restarts state)))
+    (when (and restarts (null (restart-info-arguments-slot (first restarts))))
+      (let ((answer (handler-case
+                        (multiple-value-bind (status value)
+                            (wire-rex conn (cl-form "FUNCALL"
+                                                    (cl-form "EVAL" (cl-form "READ-FROM-STRING" +restart-arguments-classifier+))
+                                                    (apply #'cl-form "LIST"
+                                                           (loop for r in restarts
+                                                                 collect (server-form conn "NTH-RESTART" (restart-info-index r)))))
+                                      :thread (debugger-state-thread state) :timeout 10)
+                          (and (eq status :ok) (listp value) value))
+                      (repl-error () nil))))
+        (loop for r in restarts
+              for a = (nth (restart-info-index r) answer)
+              do (setf (restart-info-arguments-slot r)
+                       (cond ((equal a "NONE") :none)
+                             ((equal a "SOME") :some)
+                             (t :unknown))))))
+    state))
+
 (defun result-from (conn status value parser)
   (ecase status
     (:ok (funcall parser value))
     (:abort (make-instance 'eval-result :aborted t :reason value))
     (:debug (let ((state value))
               (setf (gethash (debugger-state-request-id state) (connection-parsers conn)) parser)
-              state))))
+              (note-restart-arguments conn state)))))
 
 (defun call-with-result (conn form parser &key package (thread t) (timeout *repl-timeout*))
   "Send FORM with WIRE-REX and turn the reply into a result: PARSER on a value, else an aborted EVAL-RESULT or a DEBUGGER-STATE."
@@ -124,15 +171,41 @@
     (unless state (error 'repl-not-in-debugger))
     state))
 
-(defun in-debugger (conn form &key package)
-  "Run FORM in the innermost debugger's thread; signal REPL-REMOTE-ERROR on abort."
-  (let ((state (debugger-thread conn)))
+(defun level-closed-p (conn state &optional (seconds 2))
+  "True once debugger STATE is no longer pending. Swank sends a request's
+abort before the level's :DEBUG-RETURN, so wait up to SECONDS for it."
+  (let ((deadline (deadline-after seconds)))
+    (bt2:with-lock-held ((wire-lock conn))
+      (loop (unless (member state (wire-debuggers conn)) (return t))
+            (when (>= (get-internal-real-time) deadline) (return nil))
+            (bt2:condition-wait (wire-cv conn) (wire-lock conn) :timeout 0.05)))))
+
+(defun collect-resumed (conn state serial)
+  "What the request that entered debugger STATE returns now that its thread
+runs again: a result or a new DEBUGGER-STATE. SERIAL is the debug serial read
+before the thread was resumed."
+  (let* ((request (debugger-state-request-id state))
+         (parser (or (and request (gethash request (connection-parsers conn))) #'identity)))
+    (if request
+        (multiple-value-bind (status value) (wire-await conn request :serial serial)
+          (unless (eq status :debug) (remhash request (connection-parsers conn)))
+          (result-from conn status value parser))
+        (make-instance 'eval-result :values '() :aborted nil))))
+
+(defun in-debugger (conn form &key package follow)
+  "Run FORM in the innermost debugger's thread; signal REPL-REMOTE-ERROR on abort.
+FOLLOW: an abort that closed the level (FORM resumed the thread: restarted or
+returned from a frame, #25) gives what the interrupted request returns next."
+  (let ((state (debugger-thread conn))
+        (serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn))))
     (multiple-value-bind (status value)
         (wire-rex conn form :package package :thread (debugger-state-thread state))
       (case status
         (:ok value)
-        (:debug value)
-        (t (error 'repl-remote-error :reason value))))))
+        (:debug (note-restart-arguments conn value))
+        (t (if (and follow (level-closed-p conn state))
+               (collect-resumed conn state serial)
+               (error 'repl-remote-error :reason value)))))))
 
 ;;; Connection info
 
@@ -226,9 +299,16 @@ for later inspection, and return (output printed-values id)."
   (list (wsym (wire-connection-rpc-package conn) "WITH-BUFFER-SYNTAX") nil form))
 
 (defmethod repl-eval ((conn swank-family-connection) string &key package (timeout *repl-timeout*) thread)
-  (call-with-result conn (cons (wsym "COMMON-LISP" "PROGN")
-                               (list (with-buffer-syntax-form conn (eval-form conn string))))
-                    #'parse-eval-values :package package :thread (or thread t) :timeout timeout))
+  ;; #25: code run in a debugger's thread may resume it (restart a frame):
+  ;; then the interrupted request's outcome is the answer
+  (let ((state (and thread (find thread (repl-debugger-states conn) :key #'debugger-state-thread :test #'equal)))
+        (serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn)))
+        (result (call-with-result conn (cons (wsym "COMMON-LISP" "PROGN")
+                                             (list (with-buffer-syntax-form conn (eval-form conn string))))
+                                  #'parse-eval-values :package package :thread (or thread t) :timeout timeout)))
+    (if (and state (typep result 'eval-result) (eval-result-aborted-p result) (level-closed-p conn state))
+        (collect-resumed conn state serial)
+        result)))
 
 (defmethod repl-inspect-result ((conn swank-family-connection) (result eval-result) &optional (index 0))
   (repl-inspect conn (format nil "(nth ~D (gethash ~D ~A::*repl-protocol-values*))"
@@ -268,40 +348,56 @@ for later inspection, and return (output printed-values id)."
   (parse-location (in-debugger conn (rpc conn :frame-source-location frame))))
 
 (defmethod repl-eval-in-frame ((conn swank-family-connection) frame string &key package)
-  (in-debugger conn (rpc conn :eval-in-frame string frame (or package "COMMON-LISP-USER")) :package package))
+  (in-debugger conn (rpc conn :eval-in-frame string frame (or package "COMMON-LISP-USER"))
+               :package package :follow t))
 
-(defun resume-debugger (conn form)
+(defun resume-debugger (conn form &key package)
   "Send FORM in the innermost debugger's thread (it resumes the thread: a restart
 or a stepper command), then collect what the request that entered the
 debugger returns next: a result, or a new DEBUGGER-STATE."
-  (let* ((state (debugger-thread conn))
-         (request (debugger-state-request-id state))
-         (parser (or (and request (gethash request (connection-parsers conn))) #'identity))
-         (serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn))))
-    (wire-send conn (list :emacs-rex form "COMMON-LISP-USER" (debugger-state-thread state)
+  (let ((state (debugger-thread conn))
+        (serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn))))
+    (wire-send conn (list :emacs-rex form (or package "COMMON-LISP-USER") (debugger-state-thread state)
                           (bt2:with-lock-held ((wire-lock conn)) (incf (wire-next-id conn)))))
-    (if request
-        (multiple-value-bind (status value) (wire-await conn request :serial serial)
-          (unless (eq status :debug) (remhash request (connection-parsers conn)))
-          (result-from conn status value parser))
-        (make-instance 'eval-result :values '() :aborted nil))))
+    (collect-resumed conn state serial)))
 
-(defmethod repl-invoke-restart ((conn swank-family-connection) restart &key level)
+(defun restart-arguments-form (conn restart arguments)
+  "Server form: invoke restart index RESTART of the level (not interactively)
+with the values of the form strings ARGUMENTS, read in the request package."
+  (let ((arg (wsym (wire-connection-rpc-package conn) "ARG")))
+    (cl-form "APPLY" (list (wsym "COMMON-LISP" "FUNCTION") (wsym "COMMON-LISP" "INVOKE-RESTART"))
+             (server-form conn "NTH-RESTART" restart)
+             (with-buffer-syntax-form
+                 conn
+               (cl-form "MAPCAR"
+                        (list (wsym "COMMON-LISP" "LAMBDA") (list arg)
+                              (cl-form "EVAL" (cl-form "READ-FROM-STRING" arg)))
+                        (quote-arg arguments))))))
+
+(defmethod repl-invoke-restart ((conn swank-family-connection) restart
+                                &key level (arguments nil arguments-p) package)
   (let* ((state (debugger-thread conn))
          (count (length (debugger-state-restarts state))))
     ;; the server does not answer an out-of-range index
     (unless (and (integerp restart) (< -1 restart count))
       (error 'repl-invalid-restart :index restart :count count))
-    (resume-debugger conn (rpc conn :invoke-restart (or level (debugger-state-level state)) restart))))
+    (cond ((not arguments-p)
+           (resume-debugger conn (rpc conn :invoke-restart (or level (debugger-state-level state)) restart)))
+          (t
+           (check-type arguments list)
+           (assert (every #'stringp arguments) (arguments) "Restart arguments are form strings: ~S" arguments)
+           (when (and level (/= level (debugger-state-level state)))
+             (error 'repl-not-in-debugger))
+           (resume-debugger conn (restart-arguments-form conn restart arguments) :package package)))))
 
 (defmethod repl-step ((conn swank-family-connection) frame &key (mode :into))
   (resume-debugger conn (rpc conn (ecase mode (:into :step-into) (:next :step-next) (:out :step-out)) frame)))
 
 (defmethod repl-return-from-frame ((conn swank-family-connection) frame string)
-  (in-debugger conn (rpc conn :return-from-frame frame string)))
+  (in-debugger conn (rpc conn :return-from-frame frame string) :follow t))
 
 (defmethod repl-restart-frame ((conn swank-family-connection) frame)
-  (in-debugger conn (rpc conn :restart-frame frame)))
+  (in-debugger conn (rpc conn :restart-frame frame) :follow t))
 
 ;;; Inspector
 
@@ -558,7 +654,7 @@ it: ask for the mode until it is no longer :DROP. A backend without the
     :compile-string :compile-file :compiler-notes
     :redefine-function :redefine-class-in-place :patch-live-frame
     :break-on-error :backtrace :frame-locals :frame-source :eval-in-frame :step
-    :restarts :restart-frame :return-from-frame
+    :restarts :restart-arguments :restart-frame :return-from-frame
     :inspect :inspect-actions :inspect-frame-var :inspect-condition
     :describe :documentation :arglist :completions :apropos :find-definitions
     :xref :macroexpand

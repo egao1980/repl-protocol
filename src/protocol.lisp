@@ -70,22 +70,43 @@ honors it, a backend without threads ignores it."))
 (defgeneric repl-debugger-state (connection)
   (:documentation "Innermost active DEBUGGER-STATE, or NIL."))
 
+(defgeneric repl-debugger-states (connection)
+  (:documentation "Every pending DEBUGGER-STATE, innermost first: a fresh list.")
+  (:method ((connection repl-connection))
+    (let ((state (repl-debugger-state connection)))
+      (and state (list state)))))
+
 (defgeneric repl-backtrace (connection &key start end) (:documentation "Frames START (default 0) below END of the debugger's thread. → list of FRAME-INFO."))
 (defgeneric repl-frame-locals (connection frame) (:documentation "Local variables of frame index FRAME. → list of FRAME-LOCAL."))
 (defgeneric repl-frame-source (connection frame) (:documentation "Source of frame index FRAME. → SOURCE-LOCATION."))
-(defgeneric repl-eval-in-frame (connection frame string &key package) (:documentation "Evaluate STRING in the lexical scope of frame index FRAME. → EVAL-RESULT."))
+(defgeneric repl-eval-in-frame (connection frame string &key package)
+  (:documentation "Evaluate STRING in the lexical scope of frame index FRAME. → its printed
+value, or a DEBUGGER-STATE. Code that leaves the level by resuming the
+thread (restarting or returning from a frame) gives what the interrupted
+request returns next, as REPL-RESTART-FRAME does."))
 
 (defgeneric repl-invoke-restart (connection restart &key level)
   (:documentation "Invoke restart index RESTART of debugger LEVEL (default innermost).
-→ the result of the interrupted request: EVAL-RESULT or another DEBUGGER-STATE."))
+→ the result of the interrupted request: EVAL-RESULT or another DEBUGGER-STATE.
+
+More keys: :ARGUMENTS, a list of form strings evaluated in the debugger's
+thread with *PACKAGE* from :PACKAGE; their values are passed to the restart,
+which is invoked without its interactive reader (no prompt). An argument form
+that fails opens a deeper debugger level, returned as the result. Needs the
+:RESTART-ARGUMENTS capability (else REPL-NOT-SUPPORTED) and the innermost
+level. RESTART-INFO-ARGUMENTS says whether a restart takes any."))
 
 (defgeneric repl-step (connection frame &key mode)
   (:documentation "Resume the debugger's thread stepping from FRAME. MODE is :INTO
 (default), :NEXT or :OUT. Returns like REPL-INVOKE-RESTART: the next stepper
 stop as a DEBUGGER-STATE, or the request's result."))
 
-(defgeneric repl-return-from-frame (connection frame string) (:documentation "Return the value of STRING, evaluated in the image, from frame index FRAME."))
-(defgeneric repl-restart-frame (connection frame) (:documentation "Re-enter frame index FRAME with its original arguments."))
+(defgeneric repl-return-from-frame (connection frame string)
+  (:documentation "Return the value of STRING, evaluated in the image, from frame index FRAME.
+→ like REPL-INVOKE-RESTART: what the interrupted request returns next."))
+(defgeneric repl-restart-frame (connection frame)
+  (:documentation "Re-enter frame index FRAME with its original arguments.
+→ like REPL-INVOKE-RESTART: what the interrupted request returns next."))
 
 ;;; Inspector
 

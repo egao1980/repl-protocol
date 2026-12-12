@@ -63,8 +63,16 @@
 (defclass restart-info ()
   ((index :initarg :index :reader restart-info-index)
    (name :initarg :name :reader restart-info-name)
-   (description :initarg :description :reader restart-info-description))
-  (:documentation "One restart offered by a DEBUGGER-STATE: INDEX, NAME, DESCRIPTION."))
+   (description :initarg :description :reader restart-info-description)
+   (arguments :initarg :arguments :initform nil :accessor restart-info-arguments-slot
+              :documentation "NIL until the backend has checked; see RESTART-INFO-ARGUMENTS."))
+  (:documentation "One restart offered by a DEBUGGER-STATE: INDEX, NAME, DESCRIPTION, and
+whether it takes arguments (RESTART-INFO-ARGUMENTS)."))
+
+(defun restart-info-arguments (restart)
+  "Whether RESTART takes arguments: :NONE, :SOME, or :UNKNOWN when the backend
+or the Lisp cannot tell. Pass them with REPL-INVOKE-RESTART's :ARGUMENTS."
+  (or (restart-info-arguments-slot restart) :unknown))
 
 (defclass frame-info ()
   ((index :initarg :index :reader frame-info-index)

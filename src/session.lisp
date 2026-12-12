@@ -99,6 +99,10 @@ does not search for them."
   (bt2:with-lock-held ((session-lock conn))
     (first (session-debuggers conn))))
 
+(defmethod repl-debugger-states ((conn session-connection))
+  (bt2:with-lock-held ((session-lock conn))
+    (copy-list (session-debuggers conn))))
+
 (defmethod repl-output ((conn session-connection) &key clear)
   (bt2:with-lock-held ((session-lock conn))
     (let ((text (get-output-stream-string (session-output conn))))

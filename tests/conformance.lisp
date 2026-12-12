@@ -21,6 +21,12 @@
              ;; the level returned between the check and the restart
              (repl-not-in-debugger () (return)))))
 
+(defun frame-index (conn name)
+  "Index of the first frame whose description mentions NAME, or NIL."
+  (let ((frame (find-if (lambda (f) (search name (frame-info-description f) :test #'char-equal))
+                        (repl-backtrace conn :start 0 :end 30))))
+    (and frame (frame-info-index frame))))
+
 ;;; Capability conformance: for any runtime. The backend's tests pass PHRASES,
 ;;; snippets in the runtime's own language; each check runs when the connection
 ;;; claims the capability and the phrase is there. A claimed capability that
@@ -112,7 +118,7 @@
 
       (testing "an operation without its capability refuses"
         (loop for (capability probe) in (append (unsupported-probes conn)
-                                                (list (list :trace-all (lambda () (repl-trace conn :all)))))
+                                                (list (list :trace-all (lambda () (repl-trace conn :all))) (list :restart-arguments (lambda () (repl-invoke-restart conn 0 :arguments '("1"))))))
               unless (has capability)
                 do (ok (signals (funcall probe) 'repl-not-supported)
                        (format nil "~(~A~)" capability))))
@@ -338,7 +344,7 @@
     (ok (null (set-difference '(:eval :output :interrupt :eval-context :namespaces :load-unit
                                 :compile-string :compile-file :compiler-notes :redefine-function
                                 :break-on-error :backtrace :frame-locals :eval-in-frame :step
-                                :restarts :restart-frame :return-from-frame :inspect
+                                :restarts :restart-arguments :restart-frame :return-from-frame :inspect
                                 :describe :documentation :arglist :completions :apropos
                                 :find-definitions :xref :macroexpand :trace-function :threads)
                               (repl-capabilities conn))))
@@ -385,6 +391,76 @@
       (let ((r (repl-invoke-restart conn (restart-index state "USE-FORTY-TWO"))))
         (ok (equal (eval-result-values r) '("42"))))
       (ok (null (repl-debugger-state conn)))))
+  (abort-debugger conn)
+  (testing "restarts with arguments (#41)"
+    (let* ((code "(restart-case (error \"x\")
+                  (conformance-use (v) v)
+                  (conformance-skip () 0)
+                  (conformance-ask (v) :interactive (lambda () (list (read *query-io*))) v))")
+           (state (repl-eval conn code)))
+      (ok (typep state 'debugger-state))
+      (flet ((takes (name)
+               (restart-info-arguments (nth (restart-index state name) (debugger-state-restarts state)))))
+        (ok (every (lambda (r) (member (restart-info-arguments r) '(:none :some :unknown)))
+                   (debugger-state-restarts state)))
+        #+sbcl
+        (progn
+          (ok (eq (takes "CONFORMANCE-USE") :some))
+          (ok (eq (takes "CONFORMANCE-SKIP") :none))
+          (ok (eq (takes "CONFORMANCE-ASK") :some))))
+      (let ((r (repl-invoke-restart conn (restart-index state "CONFORMANCE-USE") :arguments '("(+ 40 2)"))))
+        (ok (and (typep r 'eval-result) (equal (eval-result-values r) '("42")))))
+      (ok (null (repl-debugger-state conn)))
+      (testing "an interactive restart given arguments does not prompt"
+        (let* ((state (repl-eval conn code))
+               (r (repl-invoke-restart conn (restart-index state "CONFORMANCE-ASK") :arguments '(":given"))))
+          (ok (and (typep r 'eval-result) (equal (eval-result-values r) '(":GIVEN"))))))
+      (testing "argument forms are read in :PACKAGE"
+        (let* ((state (repl-eval conn code))
+               (r (repl-invoke-restart conn (restart-index state "CONFORMANCE-USE")
+                                       :arguments '("(cl:list (cl:package-name cl:*package*) 'given)") :package "KEYWORD")))
+          (ok (and (typep r 'eval-result) (equal (eval-result-values r) '("(\"KEYWORD\" :GIVEN)"))))))
+      (testing "an argument form that fails opens a deeper level"
+        (let* ((state (repl-eval conn code))
+               (r (repl-invoke-restart conn (restart-index state "CONFORMANCE-USE")
+                                       :arguments '("(error \"bad argument\")"))))
+          (ok (typep r 'debugger-state))
+          (when (typep r 'debugger-state)
+            (ok (search "bad argument" (debugger-state-condition r)))
+            (ok (> (debugger-state-level r) (debugger-state-level state))))))))
+  (abort-debugger conn)
+  (testing "pending debugger levels (#27)"
+    (let* ((outer (repl-eval conn "(error \"outer\")"))
+           (inner (repl-eval-in-frame conn 0 "(error \"inner\")")))
+      (ok (equal (repl-debugger-states conn) (list inner outer)))
+      (abort-debugger conn)
+      (ok (null (repl-debugger-states conn)))))
+  #+sbcl
+  (progn
+    (abort-debugger conn)
+    (testing "a restarted frame gives the resumed request's result (#25)"
+      (repl-eval conn "(defvar cl-user::*conformance-runs* 0)")
+      (repl-eval conn "(defun cl-user::conformance-again ()
+                       (declare (optimize (debug 3)))
+                       (if (oddp (incf cl-user::*conformance-runs*)) (error \"again\") :done))")
+      (flet ((stop ()
+               (repl-eval conn "(setf cl-user::*conformance-runs* 0)")
+               (let ((state (repl-eval conn "(cl-user::conformance-again)")))
+                 (ok (typep state 'debugger-state))
+                 (frame-index conn "CONFORMANCE-AGAIN")))
+             (done-p (r) (and (typep r 'eval-result) (equal (eval-result-values r) '(":DONE")))))
+        (let ((frame (stop)))
+          (ok (done-p (repl-eval-in-frame
+                       conn frame
+                       (format nil "(funcall (find-symbol \"RESTART-FRAME\" (or (find-package \"SLYNK\") (find-package \"SWANK\"))) ~D)"
+                               frame)))
+              "restart-frame called as code")
+          (ok (null (repl-debugger-state conn))))
+        (ok (done-p (repl-restart-frame conn (stop))) "repl-restart-frame")
+        (let ((r (repl-return-from-frame conn (stop) ":returned")))
+          (ok (and (typep r 'eval-result) (equal (eval-result-values r) '(":RETURNED")))
+              "repl-return-from-frame"))
+        (ok (null (repl-debugger-state conn))))))
 
   (abort-debugger conn)
   (testing "nested debugger levels"
