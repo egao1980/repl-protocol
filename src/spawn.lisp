@@ -221,7 +221,7 @@ starts with SIGTTIN and SIGTTOU ignored (CALL-IGNORING-TTY-STOPS).
                     ((or process-protocol:process-error file-error simple-error) (e)
                       (error 'repl-spawn-error :message (format nil "cannot run ~{~A~^ ~}" command)
                                                :cause e)))))
-    (let ((deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
+    (let ((deadline (deadline-after timeout)))
       (loop
         (let ((port (read-port-file port-file)))
           (when port

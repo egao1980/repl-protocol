@@ -11,6 +11,19 @@ jobs:
   test:
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
 
+  # #35, #36: other Lisps
+  test-impl:
+    strategy:
+      fail-fast: false
+      matrix:
+        lisp: [ecl, ccl-bin, abcl-bin]
+    uses: egao1980/cl-repository/.github/workflows/test-system-impl.yml@main
+    permissions:
+      contents: read
+      packages: read
+    with:
+      lisp: ${{ matrix.lisp }}
+
   # #29: lisp-check from published lisp-mcp (pinned: formatter changes land on purpose)
   # undefined-export off: restart names (egao1980/lisp-source-protocol#35)
   lint:
