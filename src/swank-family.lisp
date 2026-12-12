@@ -393,7 +393,7 @@ debugger returns next: a result, or a new DEBUGGER-STATE."
 (values :debug state) when SERIAL is given and the channel's thread entered the
 debugger, or (values :timeout nil)."
   (let* ((conn (repl-channel-connection channel))
-         (deadline (and timeout (+ (get-internal-real-time) (* timeout internal-time-units-per-second)))))
+         (deadline (and timeout (deadline-after timeout))))
     (bt2:with-lock-held ((wire-lock conn))
       (loop
         (let* ((inbox (repl-channel-inbox channel))
@@ -486,7 +486,7 @@ it: ask for the mode until it is no longer :DROP. A backend without the
             (repl-protocol-error () nil))
       (let ((form (list (rpc-symbol conn :channel-mode)
                         (list (rpc-symbol conn :find-channel) (repl-channel-id channel))))
-            (deadline (+ (get-internal-real-time) (* timeout internal-time-units-per-second))))
+            (deadline (deadline-after timeout)))
         (loop
           (multiple-value-bind (status value)
               (handler-case (wire-rex conn form :thread (repl-channel-thread channel) :timeout timeout)

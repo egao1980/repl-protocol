@@ -44,6 +44,11 @@ or :Y-OR-N-P (answer T or NIL). NIL is what SLIME sends for C-g: the image
 gets no value, so an interactive restart or prompt fails at once."))
   (:documentation "A REPL-CONNECTION over a framed socket wire (Swank/Slynk style): a reader thread, pending requests and debugger states."))
 
+(defun deadline-after (seconds)
+  "The internal real time SECONDS from now, an integer. ABCL counts from the
+epoch: a float tick count there rounds to minutes."
+  (+ (get-internal-real-time) (round (* seconds internal-time-units-per-second))))
+
 (defun connect-wire-stream (host port connect-timeout write-timeout)
   "IO-SOCKET:DEADLINE-STREAM to HOST:PORT. No read timeout: the reader thread
 waits for events as long as the connection lives, and a request's wait for its
@@ -341,8 +346,7 @@ ID is pending in the debugged thread (another request's debugger, or one in a
 thread with no request, does not end the wait). If the wait is left without a
 reply (a REPL-TIMEOUT handler unwound), the request is marked abandoned and
 its late reply is dropped; waiting on it again reclaims it."
-  (let ((deadline (and timeout (+ (get-internal-real-time)
-                                  (* timeout internal-time-units-per-second))))
+  (let ((deadline (and timeout (deadline-after timeout)))
         (serial (or serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn))))
         (finished nil))
     (bt2:with-lock-held ((wire-lock conn))
@@ -390,13 +394,11 @@ its late reply is dropped; waiting on it again reclaims it."
            (restart-case (error 'repl-timeout :seconds timeout :request id)
              (keep-waiting ()
                :report "Keep waiting for the reply"
-               (setf deadline (and timeout (+ (get-internal-real-time)
-                                              (* timeout internal-time-units-per-second)))))
+               (setf deadline (and timeout (deadline-after timeout))))
              (interrupt ()
                :report "Interrupt the request in the image"
                (wire-send conn (list :emacs-interrupt t))
-               (setf deadline (and timeout (+ (get-internal-real-time)
-                                              (* timeout internal-time-units-per-second)))))))
+               (setf deadline (and timeout (deadline-after timeout))))))
           (t (return (values status value))))))))
 
 (defun wire-call (conn form &key package (timeout *repl-timeout*))

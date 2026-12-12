@@ -58,7 +58,7 @@
 
 (defun recover (conn code &optional (seconds 10))
   "Leave every debugger level and wait until CODE evaluates again."
-  (loop with deadline = (+ (get-internal-real-time) (* seconds internal-time-units-per-second))
+  (loop with deadline = (+ (get-internal-real-time) (round (* seconds internal-time-units-per-second)))
         do (abort-debugger conn)
            (let ((r (handler-case (repl-eval conn code :timeout 2)
                       (repl-timeout () nil))))

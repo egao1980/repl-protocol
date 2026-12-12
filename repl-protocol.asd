@@ -1,5 +1,5 @@
 (defsystem "repl-protocol"
-  :version "0.7.0"
+  :version "0.7.1"
   :description "CLOS protocol for a session with a live runtime (Lisp image, Python, JavaScript, shell): eval, debugger, inspector, look-up, trace, capabilities"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -16,7 +16,7 @@
 
 (defsystem "repl-protocol/swank-family"
   :description "Shared layer of the Swank and Slynk backends: wire format, socket connection, Lisp image spawn"
-  :depends-on ("repl-protocol" "usocket" (:version "io-socket" "0.3.0") "babel" (:version "process-protocol" "0.4.0"))
+  :depends-on ("repl-protocol" "usocket" (:version "io-socket" "0.10.1") "babel" (:version "process-protocol" "0.4.0"))
   :serial t
   :pathname "src"
   :components ((:file "wire")
