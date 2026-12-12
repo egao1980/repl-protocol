@@ -407,7 +407,17 @@
         (progn
           (ok (eq (takes "CONFORMANCE-USE") :some))
           (ok (eq (takes "CONFORMANCE-SKIP") :none))
-          (ok (eq (takes "CONFORMANCE-ASK") :some))))
+          (ok (eq (takes "CONFORMANCE-ASK") :some))
+          (flet ((reads (name)
+                   (restart-info-interactive-p (nth (restart-index state name) (debugger-state-restarts state)))))
+            ;; #43: only a restart with its own :interactive reader reads its arguments
+            (ok (eq (reads "CONFORMANCE-ASK") t))
+            (ok (eq (reads "CONFORMANCE-USE") nil))
+            (ok (eq (reads "CONFORMANCE-SKIP") nil)))
+          ;; #44: an abort takes no value, whatever its &rest / &optional parameters
+          (ok (every (lambda (r) (eq (restart-info-arguments r) :none))
+                     (remove-if-not (lambda (r) (search "ABORT" (string (restart-info-name r)) :test #'char-equal))
+                                    (debugger-state-restarts state))))))
       (let ((r (repl-invoke-restart conn (restart-index state "CONFORMANCE-USE") :arguments '("(+ 40 2)"))))
         (ok (and (typep r 'eval-result) (equal (eval-result-values r) '("42")))))
       (ok (null (repl-debugger-state conn)))
@@ -435,6 +445,20 @@
       (ok (equal (repl-debugger-states conn) (list inner outer)))
       (abort-debugger conn)
       (ok (null (repl-debugger-states conn)))))
+  (abort-debugger conn)
+  (testing "a level returned to by an abort keeps its restarts and request (#45)"
+    (let* ((outer (repl-eval conn "(list (restart-case (error \"x\") (conformance-use (v) v)) :ok)"))
+           (inner (repl-eval conn "(error \"inner\")" :thread (debugger-state-thread outer))))
+      (ok (typep inner 'debugger-state))
+      (repl-invoke-restart conn (restart-index inner "ABORT"))
+      (let ((level (repl-debugger-state conn)))
+        (ok (and level (= (debugger-state-level level) (debugger-state-level outer))))
+        #+sbcl
+        (ok (eq (restart-info-arguments (nth (restart-index level "CONFORMANCE-USE") (debugger-state-restarts level)))
+                :some))
+        (let ((r (repl-invoke-restart conn (restart-index level "CONFORMANCE-USE") :arguments '("(+ 40 2)"))))
+          (ok (and (typep r 'eval-result) (equal (eval-result-values r) '("(42 :OK)")))
+              "a value given there comes back")))))
   #+sbcl
   (progn
     (abort-debugger conn)

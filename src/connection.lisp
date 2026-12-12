@@ -240,6 +240,15 @@ connection's prompt function, from another thread (the reader must go on)."
                                                  (funcall fn kind thread tag prompt)))))
                        :name "repl prompt"))))
 
+(defun same-restarts-p (old new)
+  "True when debugger states OLD and NEW offer the same restarts (names and descriptions)."
+  (let ((before (debugger-state-restarts old))
+        (after (debugger-state-restarts new)))
+    (and (= (length before) (length after))
+         (every (lambda (a b) (and (equal (restart-info-name a) (restart-info-name b))
+                                   (equal (restart-info-description a) (restart-info-description b))))
+                before after))))
+
 (defun dispatch-event (conn form)
   (let ((head (event-head form))
         (notice nil))
@@ -257,11 +266,23 @@ connection's prompt function, from another thread (the reader must go on)."
                          (list :ok (second value))
                          (list :abort (and (consp value) (second value))))))))
         ("DEBUG"
-         (let ((state (parse-debugger-event conn form)))
-           (setf (wire-debuggers conn)
-                 (cons state (remove-if (lambda (d) (and (equal (debugger-state-thread d) (debugger-state-thread state))
-                                                         (>= (debugger-state-level d) (debugger-state-level state))))
-                                        (wire-debuggers conn))))
+         (let* ((state (parse-debugger-event conn form))
+                (old (find-if (lambda (d) (and (equal (debugger-state-thread d) (debugger-state-thread state))
+                                               (eql (debugger-state-level d) (debugger-state-level state))))
+                              (wire-debuggers conn))))
+           ;; #45: Slynk re-sends :debug for a pending level (after an abort back to
+           ;; it). The same level stays the same state, with its request and restart
+           ;; classes.
+           (cond ((and old (same-restarts-p old state))
+                  (setf state old))
+                 (t
+                  (when old
+                    (unless (debugger-state-request-id state)
+                      (setf (debugger-state-request-id state) (debugger-state-request-id old))))
+                  (setf (wire-debuggers conn)
+                        (cons state (remove-if (lambda (d) (and (equal (debugger-state-thread d) (debugger-state-thread state))
+                                                                (>= (debugger-state-level d) (debugger-state-level state))))
+                                               (wire-debuggers conn))))))
            (setf (wire-last-thread conn) (debugger-state-thread state))
            (incf (wire-debug-serial conn))
            (setf notice (list :debug state))))
@@ -340,12 +361,15 @@ and its reply is collected by WIRE-AWAIT after a restart."
     (wire-send conn (list :emacs-rex form (or package "COMMON-LISP-USER") thread id))
     (wire-await conn id :timeout timeout :serial serial)))
 
-(defun wire-await (conn id &key (timeout *repl-timeout*) (serial nil))
+(defun wire-await (conn id &key (timeout *repl-timeout*) (serial nil) (resumed nil) (trigger nil))
   "Wait for the reply to request ID, or for a new debugger level entered while
 ID is pending in the debugged thread (another request's debugger, or one in a
-thread with no request, does not end the wait). If the wait is left without a
-reply (a REPL-TIMEOUT handler unwound), the request is marked abandoned and
-its late reply is dropped; waiting on it again reclaims it."
+thread with no request, does not end the wait). RESUMED is the level the
+request was resumed from: the image sending it again (#45) ends the wait only
+once request TRIGGER (what resumed it) has its reply, its abort back to that
+level; a re-send left over from an earlier abort does not. If the wait is left
+without a reply (a REPL-TIMEOUT handler unwound), the request is marked
+abandoned and its late reply is dropped; waiting on it again reclaims it."
   (let ((deadline (and timeout (deadline-after timeout)))
         (serial (or serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn))))
         (finished nil))
@@ -353,14 +377,14 @@ its late reply is dropped; waiting on it again reclaims it."
       (when (eq (first (gethash id (wire-pending conn))) :abandoned)
         (setf (gethash id (wire-pending conn)) (list :waiting))))
     (unwind-protect
-         (multiple-value-prog1 (await-loop conn id deadline serial timeout)
+         (multiple-value-prog1 (await-loop conn id deadline serial timeout resumed trigger)
            (setf finished t))
       (unless finished
         (bt2:with-lock-held ((wire-lock conn))
           (when (eq (first (gethash id (wire-pending conn))) :waiting)
             (setf (gethash id (wire-pending conn)) (list :abandoned))))))))
 
-(defun await-loop (conn id deadline serial timeout)
+(defun await-loop (conn id deadline serial timeout &optional resumed trigger)
   (let ((serial serial))
     (loop
       (multiple-value-bind (status value)
@@ -374,10 +398,13 @@ its late reply is dropped; waiting on it again reclaims it."
                        (setf serial (wire-debug-serial conn))
                        ;; innermost level first; a level that opened and closed
                        ;; before we woke is gone: keep waiting
-                       (let ((state (find-if (lambda (d) (debugger-state-owns-request-p d id))
+                       (let ((state (find-if (lambda (d) (and (or (not (eq d resumed))
+                                                                  (and trigger (not (eq (first (gethash trigger (wire-pending conn))) :watching))))
+                                                              (debugger-state-owns-request-p d id)))
                                              (wire-debuggers conn))))
                          (when state
-                           (setf (debugger-state-request-id state) id)
+                           (unless (debugger-state-request-id state) ; a re-sent level keeps its own (#45)
+                             (setf (debugger-state-request-id state) id))
                            (return (values :debug state)))))
                       ((wire-closed conn)
                        (return (values :closed (wire-close-reason conn))))

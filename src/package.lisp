@@ -225,4 +225,5 @@
    #:session-debuggers
    #:session-note-closed
    #:restart-info-arguments
+   #:restart-info-interactive-p
    #:repl-debugger-states))

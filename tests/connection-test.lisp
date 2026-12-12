@@ -43,16 +43,40 @@
                         (send (list :return (list :ok (list "" (list "7") 1)) pending-debug)))
                        ((string= op "EVAL-IN-FRAME")
                         (send (list :return (list :ok "42") id)))
+                       ((and (string= op "APPLY") (search "(cancel)" (prin1-to-string (alexandria:flatten form))))
+                        ;; #45: the restart's read is left: its request aborts back to the level,
+                        ;; which the image sends again
+                        (send (list :return (list :abort nil) id))
+                        (send (list :debug 1 1 (list "boom" "SIMPLE-ERROR")
+                                    (list (list "ABORT" "Return to top level")
+                                          (list "USE-VALUE" "Use a value"))
+                                    (list (list 0 "(FOO)" (list :restartable t)) (list 1 "(BAR)"))
+                                    (list pending-debug))))
                        ((string= op "APPLY")
                         ;; #41: a restart invoked with arguments; the interrupted request
                         ;; returns the argument forms it was sent
+                        (when (search "(resend)" (prin1-to-string (remove-if-not #'stringp (alexandria:flatten form))))
+                          ;; #45: the level is sent again first
+                          (send (list :debug 1 1 (list "boom" "SIMPLE-ERROR")
+                                      (list (list "ABORT" "Return to top level")
+                                            (list "USE-VALUE" "Use a value"))
+                                      (list (list 0 "(FOO)" (list :restartable t)) (list 1 "(BAR)"))
+                                      (list pending-debug id))))
                         (send (list :debug-return 1 1 nil))
                         (send (list :return (list :ok (list "" (remove-if-not #'stringp (alexandria:flatten form)) 1))
                                     pending-debug))
                         (send (list :return (list :abort nil) id)))
                        ((string= op "FUNCALL")
-                        ;; #41: which restarts of the level take arguments
-                        (send (list :return (list :ok (list "NONE" "SOME")) id)))
+                        ;; #41, #43: which restarts of the level take arguments, and which read them
+                        (send (list :return (list :ok (list (list "NONE" "NIL") (list "SOME" "T"))) id)))
+                       ((string= op "RESEND")
+                        ;; #45: Slynk re-sends :debug for a level (after an abort back to it)
+                        (send (list :debug 1 1 (list "boom" "SIMPLE-ERROR")
+                                    (list (list "ABORT" "Return to top level")
+                                          (list "USE-VALUE" "Use a value"))
+                                    (list (list 0 "(FOO)" (list :restartable t)) (list 1 "(BAR)"))
+                                    (list pending-debug)))
+                        (send (list :return (list :ok "resent") id)))
                        ((string= op "ASK")
                         ;; #10: the image asks a question; the client must answer it
                         (send (list (if (equal (second form) "yn") :y-or-n-p :read-from-minibuffer)
@@ -372,6 +396,51 @@
   ;; #41: a backend that cannot tell says :UNKNOWN
   (ok (eq (restart-info-arguments (make-instance 'restart-info :index 0 :name "ABORT" :description "x"))
           :unknown)))
+
+(deftest restart-info-interactive
+  ;; #43: whether a restart reads its own arguments (:INTERACTIVE)
+  (ok (eq (restart-info-interactive-p (make-instance 'restart-info :index 0 :name "ABORT" :description "x"))
+          :unknown)
+      "unknown until the backend checked")
+  (with-fake-server (conn 'debugger-test-connection)
+    (let ((state (fail-request conn)))
+      (ok (equal (mapcar #'restart-info-interactive-p (debugger-state-restarts state)) '(nil t))))
+    (repl-invoke-restart conn 0)))
+
+(deftest resent-level-keeps-its-request
+  ;; #45: a re-sent :debug for a pending level keeps that level's state: its
+  ;; restarts' classes and the interrupted request, so a value given there
+  ;; comes back
+  (with-fake-server (conn 'debugger-test-connection)
+    (let ((state (fail-request conn)))
+      (ok (equal (wire-call conn (list (wsym "T" "RESEND")) :timeout 5) "resent"))
+      (let ((again (repl-debugger-state conn)))
+        (ok (eq again state) "the same level stays the same state")
+        (ok (equal (repl-debugger-states conn) (list state)))
+        (ok (equal (mapcar #'restart-info-arguments (debugger-state-restarts again)) '(:none :some)))
+        (ok (equal (mapcar #'restart-info-interactive-p (debugger-state-restarts again)) '(nil t)))
+        (ok (debugger-state-request-id again)))
+      (let ((r (repl-invoke-restart conn 1 :arguments '("(+ 40 2)"))))
+        (ok (and (typep r 'eval-result) (equal (eval-result-values r) '("(+ 40 2)")))
+            "the interrupted request's values come back")))))
+
+(deftest resent-level-does-not-end-a-resumed-wait
+  ;; #45: the image re-sends the level a restart resumes from before the
+  ;; restart's reply: the wait goes on to the interrupted request's result
+  (with-fake-server (conn 'debugger-test-connection)
+    (fail-request conn)
+    (let ((r (repl-invoke-restart conn 1 :arguments '("(resend)"))))
+      (ok (and (typep r 'eval-result) (equal (eval-result-values r) '("(resend)")))))))
+
+(deftest resent-level-after-the-restart-aborts
+  ;; #45: the level sent again after the restart's own request aborted: the
+  ;; restart returned to it, so that level is the answer
+  (with-fake-server (conn 'debugger-test-connection)
+    (let* ((state (fail-request conn))
+           (r (let ((*repl-timeout* 5)) (repl-invoke-restart conn 1 :arguments '("(cancel)")))))
+      (ok (eq r state) "back at the same level")
+      (ok (equal (repl-debugger-states conn) (list state))))
+    (repl-invoke-restart conn 0)))
 
 (deftest pending-debugger-levels
   ;; #27: every pending level, innermost first

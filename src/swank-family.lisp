@@ -110,25 +110,35 @@
   "(cl:lambda (#1=#:restarts)
   (cl:mapcar
    (cl:lambda (#2=#:r)
-     (cl:let ((#3=#:lambda-list
-                #+sbcl (cl:handler-case
-                           (sb-kernel:%fun-lambda-list
-                            (sb-kernel:%fun-fun (sb-kernel::restart-function #2#)))
-                         (cl:error () :unknown))
-                #-sbcl :unknown)
-              (#4=#:interactive
-                #+sbcl (cl:ignore-errors (sb-kernel::restart-interactive-function #2#))
-                #-sbcl cl:nil))
-       (cl:cond ((cl:null #2#) \"UNKNOWN\")
-                (#4# \"SOME\")
-                ((cl:listp #3#) (cl:if #3# \"SOME\" \"NONE\"))
-                ((cl:member (cl:restart-name #2#) '(cl:use-value cl:store-value)) \"SOME\")
-                ((cl:member (cl:restart-name #2#) '(cl:abort cl:continue cl:muffle-warning)) \"NONE\")
-                (cl:t \"UNKNOWN\"))))
+     (cl:let* ((#3=#:lambda-list
+                 #+sbcl (cl:handler-case
+                            (sb-kernel:%fun-lambda-list
+                             (sb-kernel:%fun-fun (sb-kernel::restart-function #2#)))
+                          (cl:error () :unknown))
+                 #-sbcl :unknown)
+               (#4=#:interactive
+                 #+sbcl (cl:if (cl:ignore-errors (sb-kernel::restart-interactive-function #2#)) \"T\" \"NIL\")
+                 #-sbcl (cl:if (cl:and #2# (cl:member (cl:restart-name #2#) '(cl:abort cl:continue cl:muffle-warning)))
+                                \"NIL\" \"UNKNOWN\"))
+               (#5=#:required
+                 (cl:and (cl:listp #3#)
+                         (cl:loop for #6=#:p in #3#
+                                  until (cl:member #6# cl:lambda-list-keywords)
+                                  count cl:t))))
+       (cl:list
+        (cl:cond ((cl:null #2#) \"UNKNOWN\")
+                 ((cl:equal #4# \"T\") \"SOME\")
+                 ((cl:listp #3#) (cl:if (cl:plusp #5#) \"SOME\" \"NONE\"))
+                 ((cl:member (cl:restart-name #2#) '(cl:use-value cl:store-value)) \"SOME\")
+                 ((cl:member (cl:restart-name #2#) '(cl:abort cl:continue cl:muffle-warning)) \"NONE\")
+                 (cl:t \"UNKNOWN\"))
+        (cl:if #2# #4# \"UNKNOWN\"))))
    #1#))"
-  "Read and run in the image: restarts → \"NONE\", \"SOME\" or \"UNKNOWN\" each.
-An :INTERACTIVE reader means arguments; else the lambda list where the Lisp
-keeps it (SBCL), else what CLHS says of the standard restarts.")
+  "Read and run in the image: restarts → (arguments interactive) each, arguments
+\"NONE\", \"SOME\" or \"UNKNOWN\", interactive \"T\", \"NIL\" or \"UNKNOWN\".
+An :INTERACTIVE reader or a required parameter means arguments (only &OPTIONAL /
+&REST: none); the lambda list and the reader where the Lisp keeps them (SBCL),
+else what CLHS says of the standard restarts.")
 
 (defun note-restart-arguments (conn state)
   "Ask the image which of STATE's restarts take arguments (RESTART-INFO-ARGUMENTS),
@@ -147,9 +157,15 @@ once, in the debugger's thread. No answer leaves :UNKNOWN. → STATE."
                       (repl-error () nil))))
         (loop for r in restarts
               for a = (nth (restart-info-index r) answer)
+              for kind = (if (consp a) (first a) a)
+              for reads = (and (consp a) (second a))
               do (setf (restart-info-arguments-slot r)
-                       (cond ((equal a "NONE") :none)
-                             ((equal a "SOME") :some)
+                       (cond ((equal kind "NONE") :none)
+                             ((equal kind "SOME") :some)
+                             (t :unknown))
+                       (restart-info-interactive-slot r)
+                       (cond ((equal reads "T") t)
+                             ((equal reads "NIL") nil)
                              (t :unknown))))))
     state))
 
@@ -180,14 +196,15 @@ abort before the level's :DEBUG-RETURN, so wait up to SECONDS for it."
             (when (>= (get-internal-real-time) deadline) (return nil))
             (bt2:condition-wait (wire-cv conn) (wire-lock conn) :timeout 0.05)))))
 
-(defun collect-resumed (conn state serial)
+(defun collect-resumed (conn state serial &optional trigger)
   "What the request that entered debugger STATE returns now that its thread
 runs again: a result or a new DEBUGGER-STATE. SERIAL is the debug serial read
-before the thread was resumed."
+before the thread was resumed; TRIGGER, the request that resumed it (WIRE-AWAIT)."
   (let* ((request (debugger-state-request-id state))
          (parser (or (and request (gethash request (connection-parsers conn))) #'identity)))
     (if request
-        (multiple-value-bind (status value) (wire-await conn request :serial serial)
+        (multiple-value-bind (status value)
+            (wire-await conn request :serial serial :resumed state :trigger trigger)
           (unless (eq status :debug) (remhash request (connection-parsers conn)))
           (result-from conn status value parser))
         (make-instance 'eval-result :values '() :aborted nil))))
@@ -355,11 +372,23 @@ for later inspection, and return (output printed-values id)."
   "Send FORM in the innermost debugger's thread (it resumes the thread: a restart
 or a stepper command), then collect what the request that entered the
 debugger returns next: a result, or a new DEBUGGER-STATE."
-  (let ((state (debugger-thread conn))
-        (serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn))))
-    (wire-send conn (list :emacs-rex form (or package "COMMON-LISP-USER") (debugger-state-thread state)
-                          (bt2:with-lock-held ((wire-lock conn)) (incf (wire-next-id conn)))))
-    (collect-resumed conn state serial)))
+  (let* ((state (debugger-thread conn))
+         (serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn)))
+         ;; FORM's own reply is only watched for: its abort is how a re-sent
+         ;; level tells that FORM returned to it (#45)
+         (id (bt2:with-lock-held ((wire-lock conn))
+               (let ((id (incf (wire-next-id conn))))
+                 (setf (gethash id (wire-pending conn)) (list :watching))
+                 id))))
+    (unwind-protect
+         (progn
+           (wire-send conn (list :emacs-rex form (or package "COMMON-LISP-USER") (debugger-state-thread state) id))
+           (collect-resumed conn state serial id))
+      (bt2:with-lock-held ((wire-lock conn))
+        (if (eq (first (gethash id (wire-pending conn))) :watching)
+            ;; its late reply is dropped
+            (setf (gethash id (wire-pending conn)) (list :abandoned))
+            (remhash id (wire-pending conn)))))))
 
 (defun restart-arguments-form (conn restart arguments)
   "Server form: invoke restart index RESTART of the level (not interactively)
