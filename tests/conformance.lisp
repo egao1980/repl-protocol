@@ -400,6 +400,18 @@
       (ok (> (debugger-state-level inner) (debugger-state-level outer)))
       (abort-debugger conn)
       (ok (null (repl-debugger-state conn)))))
+  (abort-debugger conn)
+  (testing "eval in the debugger's thread (:thread, #38)"
+    (let ((state (repl-eval conn "(let ((cl-user::*conformance-tl* :in-debugger)) (declare (special cl-user::*conformance-tl*)) (error \"stopped\"))"))
+          (probe "(if (boundp 'cl-user::*conformance-tl*) (symbol-value 'cl-user::*conformance-tl*) :unbound)"))
+      (ok (typep state 'debugger-state))
+      (let ((r (repl-eval conn probe :thread (debugger-state-thread state))))
+        (ok (typep r 'eval-result))
+        (ok (equal (eval-result-values r) '(":IN-DEBUGGER")) "sees the stopped thread's bindings"))
+      (ok (equal (eval-result-values (repl-eval conn probe)) '(":UNBOUND")) "a new thread does not")
+      (ok (eq (repl-debugger-state conn) state) "the debugger stays")
+      (abort-debugger conn)
+      (ok (null (repl-debugger-state conn)))))
 
   (abort-debugger conn)
   (testing "inspector"

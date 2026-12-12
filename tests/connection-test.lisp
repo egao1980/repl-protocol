@@ -13,9 +13,12 @@
           (cond
             ((string= head "EMACS-REX")
              (destructuring-bind (form package thread id) (rest msg)
-               (declare (ignore package thread))
+               (declare (ignore package))
                (let ((op (repl-protocol::symbol-name-of (first form))))
                  (cond ((string= op "ECHO") (send (list :return (list :ok (second form)) id)))
+                       ((string= op "PROGN")
+                        ;; #38: a REPL-EVAL; its one value is the thread it was sent to
+                        (send (list :return (list :ok (list "" (list (prin1-to-string thread)) 1)) id)))
                        ((string= op "OUT")
                         (send (list :write-string "hello "))
                         (send (list :return (list :ok "done") id)))
@@ -309,6 +312,14 @@
                   (wire-rex conn (list (wsym "T" "MREPL-MODE") (list (wsym "T" "FIND-CHANNEL") 1))))
                  '(:ok :eval))
           "every :DROP reply was consumed by the settle"))))
+
+(deftest repl-eval-thread-option
+  ;; #38: :THREAD picks the thread the request runs in; NIL or none is T
+  (with-fake-server (conn 'mrepl-test-connection)
+    (ok (equal (eval-result-values (repl-eval conn "1" :timeout 5)) '("T")))
+    (ok (equal (eval-result-values (repl-eval conn "1" :thread nil :timeout 5)) '("T")))
+    (ok (equal (eval-result-values (repl-eval conn "1" :thread 7 :timeout 5)) '("7")))
+    (ok (equal (eval-result-values (repl-eval conn "1" :thread :repl-thread :timeout 5)) '(":REPL-THREAD")))))
 
 (deftest prompts-get-an-answer
   ;; #10: :read-from-minibuffer / :y-or-n-p are answered, NIL (C-g) by default
