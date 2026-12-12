@@ -418,6 +418,10 @@ a debugger entry returns the DEBUGGER-STATE as the value."
 (defmethod repl-debugger-state ((conn wire-connection))
   (wire-latest-debugger conn))
 
+(defmethod repl-debugger-states ((conn wire-connection))
+  (bt2:with-lock-held ((wire-lock conn))
+    (copy-list (wire-debuggers conn))))
+
 (defmethod repl-output ((conn wire-connection) &key clear)
   (bt2:with-lock-held ((wire-lock conn))
     (let ((text (get-output-stream-string (wire-output conn))))

@@ -32,6 +32,7 @@
     (:step "Step into, over and out" repl-step)
     ;; resume
     (:restarts "Restarts defined by the running code, which can supply values")
+    (:restart-arguments "Restarts take argument values from the caller (REPL-INVOKE-RESTART :ARGUMENTS)")
     (:restart-frame "Run a frame again" repl-restart-frame)
     (:return-from-frame "Return a value from a frame" repl-return-from-frame)
     ;; inspect
@@ -141,5 +142,12 @@ keys), :NONE, or the number of optional parameters."
 (define-unsupported repl-open-channel 0)
 (define-unsupported repl-trace 1)
 (define-unsupported repl-untrace 1)
+
+(defmethod repl-invoke-restart :around ((connection repl-connection) restart
+                                        &key level (arguments nil arguments-p) package)
+  (declare (ignore restart level arguments package))
+  (when arguments-p
+    (require-capability connection :restart-arguments 'repl-invoke-restart))
+  (call-next-method))
 
 (defmethod repl-indentation ((connection repl-connection)) '())

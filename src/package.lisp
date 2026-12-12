@@ -223,4 +223,6 @@
    #:session-require-debugger
    #:notify-listener
    #:session-debuggers
-   #:session-note-closed))
+   #:session-note-closed
+   #:restart-info-arguments
+   #:repl-debugger-states))
