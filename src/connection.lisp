@@ -361,14 +361,15 @@ and its reply is collected by WIRE-AWAIT after a restart."
     (wire-send conn (list :emacs-rex form (or package "COMMON-LISP-USER") thread id))
     (wire-await conn id :timeout timeout :serial serial)))
 
-(defun wire-await (conn id &key (timeout *repl-timeout*) (serial nil) (resumed nil))
+(defun wire-await (conn id &key (timeout *repl-timeout*) (serial nil) (resumed nil) (trigger nil))
   "Wait for the reply to request ID, or for a new debugger level entered while
 ID is pending in the debugged thread (another request's debugger, or one in a
 thread with no request, does not end the wait). RESUMED is the level the
-request was resumed from: the image sending it again (#45) does not end the
-wait either. If the wait is left without a reply (a REPL-TIMEOUT handler
-unwound), the request is marked abandoned and its late reply is dropped;
-waiting on it again reclaims it."
+request was resumed from: the image sending it again (#45) ends the wait only
+once request TRIGGER (what resumed it) has its reply, its abort back to that
+level; a re-send left over from an earlier abort does not. If the wait is left
+without a reply (a REPL-TIMEOUT handler unwound), the request is marked
+abandoned and its late reply is dropped; waiting on it again reclaims it."
   (let ((deadline (and timeout (deadline-after timeout)))
         (serial (or serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn))))
         (finished nil))
@@ -376,14 +377,14 @@ waiting on it again reclaims it."
       (when (eq (first (gethash id (wire-pending conn))) :abandoned)
         (setf (gethash id (wire-pending conn)) (list :waiting))))
     (unwind-protect
-         (multiple-value-prog1 (await-loop conn id deadline serial timeout resumed)
+         (multiple-value-prog1 (await-loop conn id deadline serial timeout resumed trigger)
            (setf finished t))
       (unless finished
         (bt2:with-lock-held ((wire-lock conn))
           (when (eq (first (gethash id (wire-pending conn))) :waiting)
             (setf (gethash id (wire-pending conn)) (list :abandoned))))))))
 
-(defun await-loop (conn id deadline serial timeout &optional resumed)
+(defun await-loop (conn id deadline serial timeout &optional resumed trigger)
   (let ((serial serial))
     (loop
       (multiple-value-bind (status value)
@@ -397,7 +398,8 @@ waiting on it again reclaims it."
                        (setf serial (wire-debug-serial conn))
                        ;; innermost level first; a level that opened and closed
                        ;; before we woke is gone: keep waiting
-                       (let ((state (find-if (lambda (d) (and (not (eq d resumed))
+                       (let ((state (find-if (lambda (d) (and (or (not (eq d resumed))
+                                                                  (and trigger (not (eq (first (gethash trigger (wire-pending conn))) :watching))))
                                                               (debugger-state-owns-request-p d id)))
                                              (wire-debuggers conn))))
                          (when state

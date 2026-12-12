@@ -196,14 +196,15 @@ abort before the level's :DEBUG-RETURN, so wait up to SECONDS for it."
             (when (>= (get-internal-real-time) deadline) (return nil))
             (bt2:condition-wait (wire-cv conn) (wire-lock conn) :timeout 0.05)))))
 
-(defun collect-resumed (conn state serial)
+(defun collect-resumed (conn state serial &optional trigger)
   "What the request that entered debugger STATE returns now that its thread
 runs again: a result or a new DEBUGGER-STATE. SERIAL is the debug serial read
-before the thread was resumed."
+before the thread was resumed; TRIGGER, the request that resumed it (WIRE-AWAIT)."
   (let* ((request (debugger-state-request-id state))
          (parser (or (and request (gethash request (connection-parsers conn))) #'identity)))
     (if request
-        (multiple-value-bind (status value) (wire-await conn request :serial serial :resumed state)
+        (multiple-value-bind (status value)
+            (wire-await conn request :serial serial :resumed state :trigger trigger)
           (unless (eq status :debug) (remhash request (connection-parsers conn)))
           (result-from conn status value parser))
         (make-instance 'eval-result :values '() :aborted nil))))
@@ -371,11 +372,23 @@ for later inspection, and return (output printed-values id)."
   "Send FORM in the innermost debugger's thread (it resumes the thread: a restart
 or a stepper command), then collect what the request that entered the
 debugger returns next: a result, or a new DEBUGGER-STATE."
-  (let ((state (debugger-thread conn))
-        (serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn))))
-    (wire-send conn (list :emacs-rex form (or package "COMMON-LISP-USER") (debugger-state-thread state)
-                          (bt2:with-lock-held ((wire-lock conn)) (incf (wire-next-id conn)))))
-    (collect-resumed conn state serial)))
+  (let* ((state (debugger-thread conn))
+         (serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn)))
+         ;; FORM's own reply is only watched for: its abort is how a re-sent
+         ;; level tells that FORM returned to it (#45)
+         (id (bt2:with-lock-held ((wire-lock conn))
+               (let ((id (incf (wire-next-id conn))))
+                 (setf (gethash id (wire-pending conn)) (list :watching))
+                 id))))
+    (unwind-protect
+         (progn
+           (wire-send conn (list :emacs-rex form (or package "COMMON-LISP-USER") (debugger-state-thread state) id))
+           (collect-resumed conn state serial id))
+      (bt2:with-lock-held ((wire-lock conn))
+        (if (eq (first (gethash id (wire-pending conn))) :watching)
+            ;; its late reply is dropped
+            (setf (gethash id (wire-pending conn)) (list :abandoned))
+            (remhash id (wire-pending conn)))))))
 
 (defun restart-arguments-form (conn restart arguments)
   "Server form: invoke restart index RESTART of the level (not interactively)
