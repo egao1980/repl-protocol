@@ -102,6 +102,35 @@ launches a second Lisp that writes MARKER late (job-object descendants)."
       (uiop:delete-directory-tree project :validate t :if-does-not-exist :ignore)
       (uiop:delete-directory-tree plain :validate t :if-does-not-exist :ignore))))
 
+;;; The default image is this same Lisp: under Roswell, `ros -L <impl>` from
+;;; ROS_OPTS; --noinform only for SBCL (CCL and ECL reject it).
+
+(deftest roswell-impl-names-this-lisp
+  (ok (equal "ccl" (repl-protocol::lisp-family "ccl-bin/1.14")))
+  (ok (equal "ecl" (repl-protocol::lisp-family "ecl/26.5.5")))
+  (ok (equal "abcl" (repl-protocol::lisp-family "abcl-bin")))
+  (let* ((family (repl-protocol::this-lisp-family))
+         (impl (format nil "~A-bin/1.0" family))
+         (opts (format nil "((\"verbose\"\"0\")(\"impl\"\"~A\")(\"lisp\"\"~A\"))" impl impl)))
+    (ok (equal impl (repl-protocol::roswell-impl opts)) "this Lisp's impl")
+    (ok (null (repl-protocol::roswell-impl "((\"impl\"\"no-such-lisp/1\"))"))
+        "another family (inherited from a parent): not used")
+    (ok (null (repl-protocol::roswell-impl nil)) "not under Roswell")
+    (ok (equal (list "/usr/bin/ros" "-L" impl "+Q" "run" "--")
+               (repl-protocol::with-roswell-impl '("/usr/bin/ros" "+Q" "run" "--") impl)))
+    (ok (equal '("sh" "run" "--") (repl-protocol::with-roswell-impl '("sh" "run" "--") impl))
+        "not Roswell: unchanged")))
+
+(deftest noinform-only-for-sbcl
+  (flet ((noinform-p (command)
+           (member "--noinform" (repl-protocol::image-command command '("(+ 1 2)")) :test #'equal)))
+    (ok (not (noinform-p '("sh" "-L" "ccl-bin" "run" "--"))) "CCL: none")
+    (ok (not (noinform-p '("sh" "--lisp" "ecl" "run" "--"))) "ECL: none")
+    (ok (noinform-p '("sh" "-L" "sbcl-bin/2.6.7" "run" "--")) "SBCL: one")
+    (ok (eq (and (noinform-p '("sh" "run" "--")) t)
+            (equal "sbcl" (repl-protocol::this-lisp-family)))
+        "no -L: as this Lisp")))
+
 #+sbcl
 (deftest project-image-command-without-ros-wraps-this-lisp
   (let ((project (%scratch-directory))

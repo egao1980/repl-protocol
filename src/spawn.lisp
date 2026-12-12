@@ -5,19 +5,70 @@
 ;;; backend (e.g. process-backend-uiop) to be active.
 
 (defparameter *default-image-command* '("ros" "+Q" "run" "--")
-  "Command prefix for a fresh image; arguments after it go to SBCL.
+  "Command prefix for a fresh image; arguments after it go to the Lisp.
 +Q keeps Roswell's Quicklisp out: servers load with ASDF, from the directories
-this image's own registry finds them in (SYSTEM-REGISTRY-FORM).")
+this image's own registry finds them in (SYSTEM-REGISTRY-FORM). When this
+Lisp runs under Roswell, IMAGE-COMMAND adds `-L <impl>` (ROSWELL-IMPL), so the
+image is the same Lisp as this one.")
 
 (defun current-lisp-command ()
-  "Command that starts this Lisp again (SBCL: its runtime and core, without
-init files). NIL when the implementation is not supported. The child gets no
-Quicklisp: servers load with ASDF (see SYSTEM-REGISTRY-FORM)."
+  "Command that starts this Lisp again without init files (SBCL: its runtime
+and core; CCL: its kernel and heap image; ECL: its binary). NIL when the
+implementation is not supported (ABCL). The child gets no Quicklisp: servers
+load with ASDF (see SYSTEM-REGISTRY-FORM)."
   #+sbcl
   (list (uiop:native-namestring sb-ext:*runtime-pathname*)
         "--core" (uiop:native-namestring sb-ext:*core-pathname*)
         "--noinform" "--no-sysinit" "--no-userinit")
-  #-sbcl nil)
+  #+ccl
+  (list (uiop:native-namestring (ccl::kernel-path))
+        "--image-name" (uiop:native-namestring ccl::*heap-image-name*)
+        "--no-init" "--quiet")
+  #+ecl
+  (list (si:argv 0) "--norc")
+  #-(or sbcl ccl ecl) nil)
+
+(defun lisp-family (name)
+  "Implementation family of a Roswell impl NAME (\"ccl-bin/1.14\" → \"ccl\")."
+  (let* ((base (subseq name 0 (or (position #\/ name) (length name))))
+         (end (search "-bin" base :from-end t)))
+    (string-downcase (if (and end (= end (- (length base) 4))) (subseq base 0 end) base))))
+
+(defun this-lisp-family ()
+  "This Lisp's family as Roswell names it, or NIL."
+  #+sbcl "sbcl" #+ccl "ccl" #+ecl "ecl" #+abcl "abcl" #+clisp "clisp"
+  #+allegro "allegro" #+cmucl "cmu"
+  #-(or sbcl ccl ecl abcl clisp allegro cmucl) nil)
+
+(defun roswell-impl (&optional (opts (uiop:getenv "ROS_OPTS")))
+  "The Roswell impl this Lisp runs as (\"ccl-bin/1.14\"), from OPTS (Roswell's
+ROS_OPTS), or NIL: not under Roswell, or OPTS names another family (inherited
+from a parent)."
+  (let* ((key "(\"impl\"\"")
+         (start (and opts (search key opts)))
+         (from (and start (+ start (length key))))
+         (end (and from (position #\" opts :start from)))
+         (impl (and end (subseq opts from end))))
+    (and impl (plusp (length impl))
+         (equal (lisp-family impl) (this-lisp-family))
+         impl)))
+
+(defun command-lisp-family (command)
+  "Family of the Lisp COMMAND runs: the `-L`/`--lisp` argument when given,
+else this Lisp's (the default command spawns the same Lisp)."
+  (let ((tail (or (member "-L" command :test #'equal)
+                  (member "--lisp" command :test #'equal))))
+    (if (and tail (second tail))
+        (lisp-family (second tail))
+        (this-lisp-family))))
+
+(defun with-roswell-impl (command &optional (impl (roswell-impl)))
+  "COMMAND (the default) with `-L IMPL` after the program when the program is
+Roswell and this Lisp runs under Roswell as IMPL (ROSWELL-IMPL), so the image
+is this same Lisp."
+  (if (and impl (string-equal (pathname-name (uiop:parse-native-namestring (first command))) "ros"))
+      (list* (first command) "-L" impl (rest command))
+      command))
 
 (defun eval-arguments (forms)
   (loop for f in forms append (list "--eval" f)))
@@ -45,16 +96,22 @@ kept after them. NIL when this image finds none of NAMES."
               dirs))))
 
 (defun image-command (command forms)
-  "Argument list for COMMAND running FORMS. When COMMAND is the default (Roswell)
-and Roswell is not on PATH, the image is this Lisp's own runtime instead."
+  "Argument list for COMMAND running FORMS. When COMMAND is the default (Roswell),
+it runs this same Lisp (WITH-ROSWELL-IMPL); when Roswell is not on PATH, the
+image is this Lisp's own runtime instead."
   (multiple-value-bind (program found) (find-program (first command))
-    (let ((prefix (and (not found) (equal command *default-image-command*) (current-lisp-command))))
+    (let* ((default (equal command *default-image-command*))
+           (prefix (and (not found) default (current-lisp-command)))
+           (command (if (and found default) (with-roswell-impl command) command)))
       (if prefix
           (append prefix (eval-arguments forms))
           (append (cons program (rest command))
-                  ;; once given (a `cl-repo run -- <this Lisp>` prefix), a
-                  ;; second --noinform after the toplevel options is fatal
-                  (unless (member "--noinform" command :test #'equal) (list "--noinform"))
+                  ;; SBCL only (CCL and ECL reject it); once given (a `cl-repo
+                  ;; run -- <this Lisp>` prefix), a second --noinform after the
+                  ;; toplevel options is fatal
+                  (when (and (equal (command-lisp-family command) "sbcl")
+                             (not (member "--noinform" command :test #'equal)))
+                    (list "--noinform"))
                   (eval-arguments forms))))))
 
 (defparameter *cl-repo-program* "cl-repo"
@@ -79,19 +136,21 @@ the project and starts the image with its source registry (the checkout and
 the systems `cl-repo sync` installed) and cl-repo's fasl root, as `cl-repo
 test` sees them. Without it the child's registry has neither the project nor
 its OCI dependencies, and (asdf:load-system \"<project>\") enters the
-debugger with MISSING-COMPONENT. When COMMAND is the default and Roswell is
-not on PATH, the inner command is this Lisp's own runtime (IMAGE-COMMAND's
-fallback). A cl-repo found as a .cmd/.bat script is not used (cmd.exe would
-re-parse the --eval forms); neither is one when DIRECTORY is not a project.
-Otherwise → COMMAND."
+debugger with MISSING-COMPONENT. When COMMAND is the default, the inner
+command runs this same Lisp: `ros -L <impl>` under Roswell
+(WITH-ROSWELL-IMPL), this Lisp's own runtime when Roswell is not on PATH
+(IMAGE-COMMAND's fallback). A cl-repo found as a .cmd/.bat script is not used
+(cmd.exe would re-parse the --eval forms); neither is one when DIRECTORY is
+not a project. Otherwise → COMMAND."
   (if (and cl-repo
            (not (member (pathname-type (uiop:parse-native-namestring cl-repo))
                         '("cmd" "bat") :test #'equalp))
            (cl-repo-project-p directory))
-      (let ((inner (or (and (equal command *default-image-command*)
-                            (not (nth-value 1 (find-program (first command))))
-                            (current-lisp-command))
-                       command)))
+      (let* ((default (equal command *default-image-command*))
+             (ros (nth-value 1 (find-program (first command))))
+             (inner (cond ((not default) command)
+                          (ros (with-roswell-impl command))
+                          (t (or (current-lisp-command) command)))))
         (append (list cl-repo "run" "--") inner))
       command))
 
