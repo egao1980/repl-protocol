@@ -225,10 +225,10 @@ for later inspection, and return (output printed-values id)."
 (defun with-buffer-syntax-form (conn form)
   (list (wsym (wire-connection-rpc-package conn) "WITH-BUFFER-SYNTAX") nil form))
 
-(defmethod repl-eval ((conn swank-family-connection) string &key package (timeout *repl-timeout*))
+(defmethod repl-eval ((conn swank-family-connection) string &key package (timeout *repl-timeout*) thread)
   (call-with-result conn (cons (wsym "COMMON-LISP" "PROGN")
                                (list (with-buffer-syntax-form conn (eval-form conn string))))
-                    #'parse-eval-values :package package :timeout timeout))
+                    #'parse-eval-values :package package :thread (or thread t) :timeout timeout))
 
 (defmethod repl-inspect-result ((conn swank-family-connection) (result eval-result) &optional (index 0))
   (repl-inspect conn (format nil "(nth ~D (gethash ~D ~A::*repl-protocol-values*))"

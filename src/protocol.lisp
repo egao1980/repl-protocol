@@ -44,7 +44,14 @@ trips it.")
 
 (defgeneric repl-eval (connection string &key package timeout)
   (:documentation "Read and evaluate STRING in the image. → EVAL-RESULT, or a
-DEBUGGER-STATE when evaluation entered the debugger."))
+DEBUGGER-STATE when evaluation entered the debugger.
+
+More keys a backend may take: :CONTEXT (see the capabilities) and :THREAD,
+the image thread that runs the request (a thread id such as
+DEBUGGER-STATE-THREAD, or :REPL-THREAD). Default (NIL or T): a new request
+thread. With the id of a thread in the debugger the request runs inside that
+debugger, with the stopped thread's dynamic bindings; the Swank family
+honors it, a backend without threads ignores it."))
 
 (defgeneric repl-interrupt (connection &key thread)
   (:documentation "Interrupt THREAD (default: the one running the last request)."))
