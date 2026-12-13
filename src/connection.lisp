@@ -391,7 +391,10 @@ abandoned and its late reply is dropped; waiting on it again reclaims it."
           (bt2:with-lock-held ((wire-lock conn))
             (loop
               (let ((cell (gethash id (wire-pending conn))))
-                (cond ((not (member (first cell) '(:waiting :abandoned)))
+                (cond ((null cell)
+                       ;; #60: another call already collected this reply
+                       (return (values :abort "the reply went to another call")))
+                      ((not (member (first cell) '(:waiting :abandoned)))
                        (remhash id (wire-pending conn))
                        (return (values (first cell) (second cell))))
                       ((/= serial (wire-debug-serial conn))

@@ -226,4 +226,5 @@
    #:session-note-closed
    #:restart-info-arguments
    #:restart-info-interactive-p
-   #:repl-debugger-states))
+   #:repl-debugger-states
+   #:repl-concurrent-p))

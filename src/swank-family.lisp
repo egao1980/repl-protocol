@@ -13,6 +13,11 @@
                          :documentation "IMAGE-IMPLEMENTATION's answer, once asked."))
   (:documentation "A wire connection to a Swank-like server."))
 
+(defmethod repl-concurrent-p ((conn swank-family-connection))
+  ;; each request runs in its own image thread and its reply comes by id; an
+  ;; evaluation captures its own output (#60)
+  t)
+
 (defgeneric rpc-symbol (connection operation)
   (:documentation "Wire symbol of the server function implementing OPERATION
 (a keyword such as :EVAL-AND-GRAB-OUTPUT or :RETURN-FROM-FRAME)."))
@@ -189,7 +194,8 @@ once, in the debugger's thread. No answer leaves :UNKNOWN. → STATE."
     (:ok (funcall parser value))
     (:abort (make-instance 'eval-result :aborted t :reason value))
     (:debug (let ((state value))
-              (setf (gethash (debugger-state-request-id state) (connection-parsers conn)) parser)
+              (bt2:with-lock-held ((wire-lock conn))
+                (setf (gethash (debugger-state-request-id state) (connection-parsers conn)) parser))
               (note-restart-arguments conn state)))))
 
 (defun call-with-result (conn form parser &key package (thread t) (timeout *repl-timeout*))
@@ -216,11 +222,15 @@ abort before the level's :DEBUG-RETURN, so wait up to SECONDS for it."
 runs again: a result or a new DEBUGGER-STATE. SERIAL is the debug serial read
 before the thread was resumed; TRIGGER, the request that resumed it (WIRE-AWAIT)."
   (let* ((request (debugger-state-request-id state))
-         (parser (or (and request (gethash request (connection-parsers conn))) #'identity)))
+         (parser (or (and request (bt2:with-lock-held ((wire-lock conn))
+                                    (gethash request (connection-parsers conn))))
+                     #'identity)))
     (if request
         (multiple-value-bind (status value)
             (wire-await conn request :serial serial :resumed state :trigger trigger)
-          (unless (eq status :debug) (remhash request (connection-parsers conn)))
+          (unless (eq status :debug)
+            (bt2:with-lock-held ((wire-lock conn))
+              (remhash request (connection-parsers conn))))
           (result-from conn status value parser))
         (make-instance 'eval-result :values '() :aborted nil))))
 
@@ -304,7 +314,7 @@ for later inspection, and return (output printed-values id)."
          (out (wsym rpc "OUT"))
          (in (wsym rpc "IN"))
          (form (wsym rpc "FORM"))
-         (id (incf (connection-eval-counter conn))))
+         (id (bt2:with-lock-held ((wire-lock conn)) (incf (connection-eval-counter conn)))))
     (cl-form "LET*"
              (list (list out (cl-form "MAKE-STRING-OUTPUT-STREAM"))
                    (list vals (cl-form "LET" (list (list (wsym "COMMON-LISP" "*STANDARD-OUTPUT*") out)
@@ -319,7 +329,8 @@ for later inspection, and return (output printed-values id)."
                                                                               (cl-form "EVAL" form)))))))
              (cl-form "UNLESS" (cl-form "BOUNDP" (list (wsym "COMMON-LISP" "QUOTE") store))
                       (cl-form "SETF" (cl-form "SYMBOL-VALUE" (list (wsym "COMMON-LISP" "QUOTE") store))
-                               (cl-form "MAKE-HASH-TABLE")))
+                               ;; #60: request threads store side by side
+                               (cl-form "EVAL" (cl-form "READ-FROM-STRING" "#+(or sbcl ecl) (cl:make-hash-table :synchronized cl:t) #-(or sbcl ecl) (cl:make-hash-table)"))))
              (cl-form "SETF" (cl-form "GETHASH" id (cl-form "SYMBOL-VALUE" (list (wsym "COMMON-LISP" "QUOTE") store)))
                       vals)
              (cl-form "LIST" (cl-form "GET-OUTPUT-STREAM-STRING" out)

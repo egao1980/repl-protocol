@@ -2,7 +2,8 @@
   (:use #:cl #:rove #:repl-protocol)
   (:export #:run-conformance
            #:run-capability-conformance
-           #:*lisp-phrases*))
+           #:*lisp-phrases*
+           #:run-concurrency-conformance))
 
 (in-package #:repl-protocol/conformance)
 
@@ -73,6 +74,155 @@
                (return t)))
            (when (> (get-internal-real-time) deadline) (return nil))
            (sleep 0.2)))
+
+;;; #60: concurrent calls on one connection (lisp-mcp serves each request on
+;;; its own thread). Phrase :CONCURRENT is a function (I) → (CODE VALUE OUTPUT):
+;;; CODE returns one value printed as VALUE and writes exactly OUTPUT, both
+;;; unique to I.
+
+(defun run-in-threads (count function &key (seconds 120))
+  "Call FUNCTION with 0 … COUNT-1, each in its own thread, all started together.
+→ a vector of what each returned (a caught error as (:ERROR text)), and true
+when every call finished within SECONDS."
+  (let* ((results (make-array count :initial-element :hung))
+         (lock (bt2:make-lock :name "conformance threads"))
+         (cv (bt2:make-condition-variable))
+         (done 0)
+         (go nil))
+    (dotimes (i count)
+      (let ((i i))
+        (bt2:make-thread
+         (lambda ()
+           (bt2:with-lock-held (lock)
+             (loop until go do (bt2:condition-wait cv lock :timeout 1)))
+           (let ((r (handler-case (funcall function i)
+                      (error (e) (list :error (princ-to-string e))))))
+             (bt2:with-lock-held (lock)
+               (setf (aref results i) r)
+               (incf done)
+               (bt2:condition-broadcast cv))))
+         :name (format nil "conformance concurrent ~D" i))))
+    (let ((deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
+      (bt2:with-lock-held (lock)
+        (setf go t)
+        (bt2:condition-broadcast cv)
+        (loop while (and (< done count) (< (get-internal-real-time) deadline))
+              do (bt2:condition-wait cv lock :timeout 1))
+        (values (copy-seq results) (= done count))))))
+
+(defun concurrent-eval-ok (conn phrase i &key (output-p t))
+  "Evaluate phrase :CONCURRENT for I; → :OK, or what came back instead.
+OUTPUT-P false: the value alone is checked."
+  (destructuring-bind (code value output) (funcall phrase i)
+    (let ((r (repl-eval conn code :timeout 60)))
+      (if (and (typep r 'eval-result)
+               (not (eval-result-aborted-p r))
+               (equal (eval-result-values r) (list value))
+               (or (not output-p)
+                   (equal (string-trim '(#\Space #\Newline #\Return) (or (eval-result-output r) "")) output)))
+          :ok
+          (list :expected value output :got (result-text r))))))
+
+(defun run-concurrency-conformance (conn phrases &key (threads 8) (rounds 3))
+  "Rove checks for concurrent calls on CONN from THREADS threads (#60): each
+gets its own result, none hangs, output is not mixed. PHRASES as for
+RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
+  (let ((caps (repl-capabilities conn))
+        (concurrent (getf phrases :concurrent)))
+    (flet ((has (capability) (member capability caps))
+           (phrase (key) (getf phrases key))
+           (bad (results) (remove :ok (coerce results 'list))))
+      (when concurrent
+        (testing "concurrent evaluations on one connection (#60)"
+          (multiple-value-bind (results finished)
+              (run-in-threads threads
+                              (lambda (i)
+                                (loop for round below rounds
+                                      for r = (concurrent-eval-ok conn concurrent (+ (* round threads) i))
+                                      unless (eq r :ok) return r
+                                      finally (return :ok))))
+            (ok finished "no call hangs")
+            (ok (null (bad results)) (format nil "each thread gets its own value and output: ~S" (bad results)))))
+
+        (testing "concurrent mixed operations on one connection (#60)"
+          (let ((ops (remove nil
+                             (list (lambda (i) (concurrent-eval-ok conn concurrent i))
+                                   (when (and (has :describe) (phrase :describe))
+                                     (lambda (i) (declare (ignore i))
+                                       (destructuring-bind (name expect) (phrase :describe)
+                                         (let ((r (repl-describe conn name)))
+                                           (if (search expect (princ-to-string r) :test #'char-equal) :ok (list :describe r))))))
+                                   (when (and (has :completions) (phrase :completions))
+                                     (lambda (i) (declare (ignore i))
+                                       (destructuring-bind (prefix name) (phrase :completions)
+                                         (let ((r (repl-completions conn prefix)))
+                                           (if (member name r :test #'string-equal) :ok (list :completions r))))))
+                                   (when (and (has :inspect) (phrase :inspect))
+                                     (lambda (i) (declare (ignore i))
+                                       (destructuring-bind (code expect) (phrase :inspect)
+                                         (let ((r (repl-inspect conn code)))
+                                           (if (and (typep r 'inspector-view)
+                                                    (search expect (inspector-view-title r) :test #'char-equal))
+                                               :ok
+                                               (list :inspect (result-text r)))))))
+                                   (when (and (has :arglist) (phrase :arglist))
+                                     (lambda (i) (declare (ignore i))
+                                       (destructuring-bind (name expect) (phrase :arglist)
+                                         (let ((r (repl-arglist conn name)))
+                                           (if (search expect (princ-to-string r) :test #'char-equal) :ok (list :arglist r))))))))))
+            (multiple-value-bind (results finished)
+                (run-in-threads (* threads 2)
+                                (lambda (i) (funcall (nth (mod i (length ops)) ops) (+ 1000 i))))
+              (ok finished "no call hangs")
+              (ok (null (bad results)) (format nil "each call gets its own result: ~S" (bad results))))))
+
+        (when (and (has :break-on-error) (phrase :error))
+          (testing "a debugger stop beside concurrent evaluations (#60)"
+            (destructuring-bind (code expect) (phrase :error)
+              (multiple-value-bind (results finished)
+                  (run-in-threads threads
+                                  (lambda (i)
+                                    (if (zerop i)
+                                        (let ((state (repl-eval conn code :timeout 60)))
+                                          (if (and (typep state 'debugger-state)
+                                                   (search expect (debugger-state-condition state) :test #'char-equal))
+                                              :ok
+                                              (list :stop (result-text state))))
+                                        ;; output written while another request is stopped: not every runtime
+                                        ;; delivers it then (repl-backend-cdp: paused Node)
+                                        (concurrent-eval-ok conn concurrent (+ 2000 i) :output-p nil))))
+                (ok finished "no call hangs")
+                (ok (null (bad results)) (format nil "the stop and each evaluation get their own result: ~S" (bad results))))
+              (ok (repl-debugger-state conn) "the stop is pending")
+              (when (and (has :backtrace) (repl-debugger-state conn))
+                (ok (plusp (length (repl-backtrace conn :start 0 :end 5))) "debug calls still answer"))
+              (abort-debugger conn)
+              (ok (null (repl-debugger-state conn)))
+              (ok (eq :ok (concurrent-eval-ok conn concurrent 3000)) "the session works after the stop")))
+          (testing "concurrent restarts each leave one stop (#60)"
+            (destructuring-bind (code expect) (phrase :error)
+              (declare (ignore expect))
+              (run-in-threads (min threads 4) (lambda (i) (declare (ignore i)) (repl-eval conn code :timeout 60)))
+              (let ((stops (length (repl-debugger-states conn))))
+                (ok (plusp stops) "the errors stopped")
+                (multiple-value-bind (results finished)
+                    (run-in-threads (min threads 4)
+                                    (lambda (i)
+                                      (declare (ignore i))
+                                      (handler-case
+                                          (let* ((state (repl-debugger-state conn))
+                                                 (r (and state (repl-invoke-restart conn (or (restart-index state "ABORT") 0)))))
+                                            (if (or (null state) (typep r '(or eval-result debugger-state)))
+                                                :ok
+                                                (list :restart (result-text r))))
+                                        ;; the stop this thread saw was left by another thread first
+                                        (repl-not-in-debugger () :ok))))
+                  (ok finished "no call hangs")
+                  (ok (null (bad results)) (format nil "each restart gets an outcome: ~S" (bad results)))
+                  (ok (<= (length (repl-debugger-states conn)) (max 0 (- stops (min threads 4))))
+                      "each restart left one stop"))
+                (abort-debugger conn)
+                (ok (eq :ok (concurrent-eval-ok conn concurrent 4000)) "the session works after the restarts")))))))))
 
 (defun unsupported-probes (conn)
   `((:interrupt ,(lambda () (repl-interrupt conn)))
@@ -310,6 +460,9 @@
                        (ok (search expect (format nil "~A ~A ~{~A~^ ~}" (result-text r) (repl-output conn) traced)
                                    :test #'char-equal))))
                 (setf (repl-event-listener conn) before))))))
+      (when (phrase :concurrent)
+        (settle)
+        (run-concurrency-conformance conn phrases))
       (settle))))
 
 (defparameter *lisp-phrases*
@@ -340,7 +493,12 @@
         :completions '("mapc" "mapcar")
         :apropos '("mapcar" "mapcar")
         :macroexpand '("(when a b)" "IF")
-        :trace '("conformance-r" "(conformance-r)" "CONFORMANCE-R"))
+        :trace '("conformance-r" "(conformance-r)" "CONFORMANCE-R")
+        :concurrent
+        (lambda (i)
+          (list (format nil "(progn (princ \"c~D-out\") (* ~D 7))" i i)
+                (format nil "~D" (* i 7))
+                (format nil "c~D-out" i))))
   "Phrases for a Common Lisp image.")
 
 (defun run-conformance (conn)
