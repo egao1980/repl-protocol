@@ -7,13 +7,15 @@
 ;;; make others) and keeps it until it returns. On a serial connection
 ;;; (REPL-CONCURRENT-P false) every protocol call takes it; on a concurrent one
 ;;; only the debugger calls, which act on the innermost stop and resume its
-;;; request. An evaluation that enters the debugger returns its
-;;; DEBUGGER-STATE and so gives the turn back: the next debugger call never
-;;; waits for it. A restart that resumes a long computation keeps the turn
-;;; until that request returns, stops again or times out. REPL-INTERRUPT,
-;;; REPL-LIST-THREADS and the bookkeeping readers (output, events, debugger
-;;; states) never take it. A call that waits longer than its :TIMEOUT
-;;; (default *REPL-TIMEOUT*) for the turn signals REPL-TIMEOUT with a
+;;; request, and the inspector calls, which share one inspector (#63;
+;;; WITH-REPL-TURN holds the turn for a sequence). An evaluation that enters
+;;; the debugger returns its DEBUGGER-STATE and so gives the turn back: the
+;;; next debugger call never waits for it. A restart that resumes a long
+;;; computation keeps the turn until that request returns, stops again or times
+;;; out. A thread that enters the host's debugger gives the turn up (#63).
+;;; REPL-INTERRUPT, REPL-LIST-THREADS and the bookkeeping readers (output,
+;;; events, debugger states) never take it. A call that waits longer than its
+;;; :TIMEOUT (default *REPL-TIMEOUT*) for the turn signals REPL-TIMEOUT with a
 ;;; KEEP-WAITING restart.
 
 (defun take-turn (turn timeout)
@@ -35,17 +37,44 @@ has no timed wait on a recursive lock on SBCL."
           (bt2:condition-wait (turn-cv turn) (turn-lock turn) :timeout (if left (max left 0.01) 1)))))))
 
 (defun give-turn (turn)
+  "Undo one TAKE-TURN of this thread. A turn this thread gave up (FORFEIT-TURN)
+is not given back again."
   (bt2:with-lock-held ((turn-lock turn))
-    (when (zerop (decf (turn-depth turn)))
+    (when (and (eq (turn-owner turn) (bt2:current-thread))
+               (zerop (decf (turn-depth turn))))
       (setf (turn-owner turn) nil)
       (bt2:condition-broadcast (turn-cv turn)))))
 
+(defun forfeit-turn (turn)
+  "#63: this thread gives up TURN, however deep it holds it."
+  (bt2:with-lock-held ((turn-lock turn))
+    (when (eq (turn-owner turn) (bt2:current-thread))
+      (setf (turn-owner turn) nil
+            (turn-depth turn) 0)
+      (bt2:condition-broadcast (turn-cv turn)))))
+
+(defun turn-debugger-hook (turn outer)
+  "A *DEBUGGER-HOOK* for a call that holds TURN (#63): an unhandled error stops
+the thread in the debugger before anything unwinds, so give the turn up first,
+then go on as OUTER (the hook outside the call) would."
+  (lambda (condition hook)
+    (declare (ignore hook))
+    (forfeit-turn turn)
+    (when outer
+      (funcall outer condition outer))))
+
 (defun call-with-turn (conn timeout function)
-  "FUNCTION's values, called while this thread has CONN's turn."
+  "FUNCTION's values, called while this thread has CONN's turn. The turn is
+given back when FUNCTION returns or unwinds, and as soon as the thread enters
+the debugger (#63): after that the call runs on without it."
   (let ((turn (connection-turn conn)))
     (loop
       (when (take-turn turn timeout)
-        (return (unwind-protect (funcall function)
+        (return (unwind-protect
+                     (let ((*debugger-hook* (turn-debugger-hook turn *debugger-hook*))
+                           ;; SBCL runs this one first (Swank installs its debugger here)
+                           #+sbcl (sb-ext:*invoke-debugger-hook* (turn-debugger-hook turn sb-ext:*invoke-debugger-hook*)))
+                       (funcall function))
                   (give-turn turn))))
       (restart-case (error 'repl-timeout :seconds timeout
                                          :request "the connection's turn (another call has it)")
@@ -60,6 +89,15 @@ has no timed wait on a recursive lock on SBCL."
        (if ,when
            (call-with-turn ,conn ,timeout #',fn)
            (,fn)))))
+
+(defmacro with-repl-turn ((connection &key (timeout '*repl-timeout*)) &body body)
+  "Run BODY holding CONNECTION's turn, on every connection: calls on it from
+other threads wait (up to their :TIMEOUT) until BODY returns; this thread's own
+calls in BODY go ahead. For a sequence that must not interleave with other
+threads' calls, e.g. REPL-INSPECT then REPL-INSPECT-PART on the connection's
+one inspector (#63). Waiting longer than TIMEOUT for the turn signals
+REPL-TIMEOUT with KEEP-WAITING."
+  `(call-with-turn ,connection ,timeout (lambda () ,@body)))
 
 (defmacro define-turn (name lambda-list &key always (timeout '*repl-timeout*))
   "An :AROUND method of generic NAME on REPL-CONNECTION that takes the turn:
@@ -82,12 +120,6 @@ connection. LAMBDA-LIST follows the connection parameter."
 (define-turn repl-compile-string (string &rest keys &key &allow-other-keys))
 (define-turn repl-compile-file (pathname &rest keys &key &allow-other-keys))
 (define-turn repl-load-system (name))
-(define-turn repl-inspect-result (result &optional index))
-(define-turn repl-inspect (string &rest keys &key &allow-other-keys))
-(define-turn repl-inspect-part (index))
-(define-turn repl-inspector-action (index))
-(define-turn repl-inspector-pop ())
-(define-turn repl-inspector-next ())
 (define-turn repl-describe (name &rest keys &key &allow-other-keys))
 (define-turn repl-documentation (name &rest keys &key &allow-other-keys))
 (define-turn repl-arglist (name &rest keys &key &allow-other-keys))
@@ -121,3 +153,14 @@ connection. LAMBDA-LIST follows the connection parameter."
 (define-turn repl-restart-frame (frame) :always t)
 (define-turn repl-inspect-frame-var (frame var) :always t)
 (define-turn repl-inspect-condition () :always t)
+
+;;; Inspector calls (#63): one at a time on every connection, since the
+;;; inspector is one per connection. A sequence holds the turn with
+;;; WITH-REPL-TURN.
+
+(define-turn repl-inspect-result (result &optional index) :always t)
+(define-turn repl-inspect (string &rest keys &key &allow-other-keys) :always t)
+(define-turn repl-inspect-part (index) :always t)
+(define-turn repl-inspector-action (index) :always t)
+(define-turn repl-inspector-pop () :always t)
+(define-turn repl-inspector-next () :always t)
