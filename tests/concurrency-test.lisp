@@ -126,7 +126,10 @@
 
 (defmethod repl-documentation ((conn counting-connection) name &key package)
   (declare (ignore package))
-  (error "documentation of ~A failed" name))
+  ;; what an unhandled ERROR does next; CCL in --batch quits inside ERROR,
+  ;; before any debugger hook
+  (invoke-debugger (make-condition 'simple-error :format-control "documentation of ~A failed"
+                                                 :format-arguments (list name))))
 
 (defun describe-in-time (conn name)
   "REPL-DESCRIBE on another thread with a short turn timeout; → its value or :TIMEOUT."
@@ -167,7 +170,8 @@
   (let ((conn (make-instance 'counting-connection)))
     (ok (equal "after"
                (with-repl-turn (conn)
-                 (handler-case (repl-documentation conn "x") (error () nil))
+                 ;; no method: REPL-NOT-SUPPORTED
+                 (handler-case (repl-compile-string conn "x") (error () nil))
                  (repl-describe conn "after"))))
     (ok (equal "v" (describe-in-time conn "v")))))
 
