@@ -531,7 +531,7 @@
 
 (deftest forms-for-the-image-print-base-strings-plainly
   (with-readable-printer
-      (ok (equal (repl-protocol::load-system-form (%base "my-system")) "(asdf:load-system \"my-system\")"))
+    (ok (equal (repl-protocol::load-system-form (%base "my-system")) "(asdf:load-system \"my-system\")"))
     (ok (equal (repl-protocol::load-system-form :my-system) "(asdf:load-system \"my-system\")")
         "a symbol names the system as ASDF does")
     (ok (equal (repl-protocol::in-package-form (%base "MY-PACKAGE")) "(in-package \"MY-PACKAGE\")"))
@@ -544,8 +544,8 @@
 (deftest load-system-sends-plain-strings
   (with-fake-server (conn 'mrepl-test-connection)
     (with-readable-printer
-        (ok (equal (eval-result-values (repl-load-system conn (%base "my-system")))
-                   '("(asdf:load-system \"my-system\")"))))))
+      (ok (equal (eval-result-values (repl-load-system conn (%base "my-system")))
+                 '("(asdf:load-system \"my-system\")"))))))
 
 (defclass image-kind-test-connection (repl-protocol::swank-family-connection)
   ((kind :initarg :kind :reader test-image-kind)))
@@ -590,15 +590,15 @@
       (testing impl
         (multiple-value-bind (port process)
             (with-readable-printer
-                (spawn-image
-                 (lambda (port-file)
-                   (list "(require :asdf)"
-                         (system-registry-form '("repl-protocol"))
-                         (format nil "(with-open-file (o ~A :direction :output :if-exists :supersede) (write (if (and (asdf:find-system \"repl-protocol\" nil) (equal (read-from-string ~A) '(asdf:load-system \"my-system\"))) 4243 1) :stream o))"
-                                 (wire-form-string port-file)
-                                 (wire-form-string (repl-protocol::load-system-form (%base "my-system"))))
-                         "(sleep 1)" "(uiop:quit 0)"))
-                 :command (list "ros" "-L" impl "+Q" "run" "--") :timeout 180))
+              (spawn-image
+               (lambda (port-file)
+                 (list "(require :asdf)"
+                       (system-registry-form '("repl-protocol"))
+                       (format nil "(with-open-file (o ~A :direction :output :if-exists :supersede) (write (if (and (asdf:find-system \"repl-protocol\" nil) (equal (read-from-string ~A) '(asdf:load-system \"my-system\"))) 4243 1) :stream o))"
+                               (wire-form-string port-file)
+                               (wire-form-string (repl-protocol::load-system-form (%base "my-system"))))
+                       "(sleep 1)" "(uiop:quit 0)"))
+               :command (list "ros" "-L" impl "+Q" "run" "--") :timeout 180))
           (ok (eql port 4243))
           (kill-image process))))))
 
