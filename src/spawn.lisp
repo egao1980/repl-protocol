@@ -167,10 +167,11 @@ not a project. Otherwise → COMMAND."
       (parse-integer text :junk-allowed t))))
 
 (defparameter *startup-debugger-hook-form*
-  "(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (ignore-errors (format *error-output* \"~&;; repl spawn: startup failed: ~A~%\" c) (finish-output *error-output*)) (let ((quit (and (find-package \"UIOP\") (find-symbol \"QUIT\" \"UIOP\")))) (if quit (funcall quit 1) #+sbcl (sb-ext:exit :code 1 :abort t) #-sbcl (abort)))))"
+  "(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (ignore-errors (format *error-output* \"~&;; repl spawn: startup failed: ~A~%\" c) (let ((bt (and (find-package \"UIOP\") (find-symbol \"PRINT-BACKTRACE\" \"UIOP\")))) (when bt (funcall bt :stream *error-output* :count 25))) (finish-output *error-output*)) (let ((quit (and (find-package \"UIOP\") (find-symbol \"QUIT\" \"UIOP\")))) (if quit (funcall quit 1) #+sbcl (sb-ext:exit :code 1 :abort t) #-sbcl (abort)))))"
   "--eval form run before the server forms: an error while loading or starting
-the server prints it and exits the image, so SPAWN-IMAGE reports it at once
-(with the log tail) instead of the child idling in the debugger until TIMEOUT.")
+the server prints it and its backtrace (UIOP's, once ASDF is loaded: #51)
+and exits the image, so SPAWN-IMAGE reports it at once (with the log tail)
+instead of the child idling in the debugger until TIMEOUT.")
 
 (defun startup-forms (forms)
   "FORMS between the fail-fast debugger hook and a form that removes it again:

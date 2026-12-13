@@ -407,6 +407,21 @@
       (ok (equal (mapcar #'restart-info-interactive-p (debugger-state-restarts state)) '(nil t))))
     (repl-invoke-restart conn 0)))
 
+(deftest restart-classifier-reads-interactive
+  ;; #49: the image-side classifier finds a restart's :INTERACTIVE reader
+  ;; where the Lisp keeps it (SBCL, CCL, ECL, ABCL); a missing restart is unknown
+  (let ((classify (eval (read-from-string repl-protocol::+restart-arguments-classifier+))))
+    (restart-case
+        (let ((answer (funcall classify (list (find-restart 'classifier-ask) (find-restart 'classifier-plain) nil))))
+          #+(or sbcl ccl ecl abcl)
+          (ok (equal (mapcar #'second answer) '("T" "NIL" "UNKNOWN")))
+          #-(or sbcl ccl ecl abcl)
+          (ok (equal (third answer) '("UNKNOWN" "UNKNOWN")))
+          #+(or sbcl ccl ecl abcl)
+          (ok (equal (first (first answer)) "SOME") "a reader means arguments"))
+      (classifier-ask (v) :interactive (lambda () (list 1)) v)
+      (classifier-plain (v) v))))
+
 (deftest resent-level-keeps-its-request
   ;; #45: a re-sent :debug for a pending level keeps that level's state: its
   ;; restarts' classes and the interrupted request, so a value given there
