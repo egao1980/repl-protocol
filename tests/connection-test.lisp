@@ -16,9 +16,17 @@
                (declare (ignore package))
                (let ((op (repl-protocol::symbol-name-of (first form))))
                  (cond ((string= op "ECHO") (send (list :return (list :ok (second form)) id)))
+                       ((eql 0 (search "CONNECTION-INFO-" op))
+                        ;; #53: the image's implementation is the rest of the name
+                        (send (list :return (list :ok (list :pid 1 :lisp-implementation
+                                                            (list :type (subseq op (length "CONNECTION-INFO-")) :version "1")))
+                                    id)))
                        ((string= op "PROGN")
-                        ;; #38: a REPL-EVAL; its one value is the thread it was sent to
-                        (send (list :return (list :ok (list "" (list (prin1-to-string thread)) 1)) id)))
+                        ;; #38: a REPL-EVAL; its one value is the thread it was sent to.
+                        ;; #54: code that calls ASDF comes back as it arrived
+                        (let ((code (find-if (lambda (x) (and (stringp x) (eql 0 (search "(asdf:" x))))
+                                             (alexandria:flatten form))))
+                          (send (list :return (list :ok (list "" (list (or code (prin1-to-string thread))) 1)) id))))
                        ((string= op "OUT")
                         (send (list :write-string "hello "))
                         (send (list :return (list :ok "done") id)))
@@ -510,3 +518,105 @@
     (ok (search "*query-io*" (string-downcase text)))
     (ok (search "*standard-input*" (string-downcase text)))
     (ok (search "ignore-errors" (string-downcase text)))))
+
+;;; #54: forms the host prints for an image of another Lisp. SBCL prints a
+;;; base-string (its namestrings, often the caller's names) as #A((n) BASE-CHAR
+;;; . "…") when *PRINT-READABLY* is true and *READ-EVAL* false, as lisp-mcp
+;;; prints; CCL, ECL and ABCL cannot read that.
+
+(defun %base (string) (coerce string 'base-string))
+
+(defmacro with-readable-printer (&body body)
+  `(let ((*print-readably* t) (*read-eval* nil)) ,@body))
+
+(deftest forms-for-the-image-print-base-strings-plainly
+  (with-readable-printer
+      (ok (equal (repl-protocol::load-system-form (%base "my-system")) "(asdf:load-system \"my-system\")"))
+    (ok (equal (repl-protocol::load-system-form :my-system) "(asdf:load-system \"my-system\")")
+        "a symbol names the system as ASDF does")
+    (ok (equal (repl-protocol::in-package-form (%base "MY-PACKAGE")) "(in-package \"MY-PACKAGE\")"))
+    (ok (equal (wire-form-string (%base "a\"b")) "\"a\\\"b\""))
+    (let ((form (system-registry-form '("repl-protocol")))
+          (dir (uiop:native-namestring (asdf:system-source-directory "repl-protocol"))))
+      (ok (not (search "#A" form)) form)
+      (ok (search (format nil "(:directory ~A)" (wire-form-string dir)) form)))))
+
+(deftest load-system-sends-plain-strings
+  (with-fake-server (conn 'mrepl-test-connection)
+    (with-readable-printer
+        (ok (equal (eval-result-values (repl-load-system conn (%base "my-system")))
+                   '("(asdf:load-system \"my-system\")"))))))
+
+(defclass image-kind-test-connection (repl-protocol::swank-family-connection)
+  ((kind :initarg :kind :reader test-image-kind)))
+
+(defmethod rpc-symbol ((conn image-kind-test-connection) operation)
+  (case operation
+    (:connection-info (wsym "T" (format nil "CONNECTION-INFO-~A" (test-image-kind conn))))
+    (t (error 'repl-protocol-error :message (format nil "no RPC for ~S" operation)))))
+
+(deftest step-only-on-images-that-step
+  ;; #53: Swank and Slynk step only in SBCL; elsewhere STEP is the image's own
+  ;; terminal stepper, which waits on a terminal nobody answers
+  (dolist (case '(("SBCL" t) ("ECL" nil) ("Clozure Common Lisp" nil) ("ABCL" nil)))
+    (destructuring-bind (kind steps) case
+      (with-fake-server (conn 'image-kind-test-connection)
+        (setf (slot-value conn 'kind) kind)
+        (ok (eq (repl-capability-p conn :step) steps) kind)
+        (ok (repl-capability-p conn :eval))
+        (unless steps (ok (signals (repl-step conn 0) 'repl-not-supported) "REPL-STEP refuses"))))))
+
+(defun %other-lisps ()
+  "Roswell impls installed here for CCL, ECL and ABCL, one per family."
+  (multiple-value-bind (code out)
+      (handler-case (process-protocol:run '("ros" "list" "installed") :output :string)
+        (error () nil))
+    (when (eql code 0)
+      (remove-duplicates
+       (loop for line in (uiop:split-string out :separator '(#\Newline))
+             for impl = (subseq line 0 (or (position #\/ line) (length line)))
+             when (and (position #\/ line)
+                       (member (repl-protocol::lisp-family impl) '("ccl" "ecl" "abcl") :test #'string=))
+               collect impl)
+       :test #'string=))))
+
+(deftest image-forms-read-on-other-lisps
+  ;; each installed Lisp reads the registry and load-system forms this host prints
+  (let ((process-protocol:*process-backend* (or process-protocol:*process-backend*
+                                                (process-backend-uiop:use-uiop-process-backend)))
+        (lisps (%other-lisps)))
+    (unless lisps (skip "no CCL, ECL or ABCL under Roswell"))
+    (dolist (impl lisps)
+      (testing impl
+        (multiple-value-bind (port process)
+            (with-readable-printer
+                (spawn-image
+                 (lambda (port-file)
+                   (list "(require :asdf)"
+                         (system-registry-form '("repl-protocol"))
+                         (format nil "(with-open-file (o ~A :direction :output :if-exists :supersede) (write (if (and (asdf:find-system \"repl-protocol\" nil) (equal (read-from-string ~A) '(asdf:load-system \"my-system\"))) 4243 1) :stream o))"
+                                 (wire-form-string port-file)
+                                 (wire-form-string (repl-protocol::load-system-form (%base "my-system"))))
+                         "(sleep 1)" "(uiop:quit 0)"))
+                 :command (list "ros" "-L" impl "+Q" "run" "--") :timeout 180))
+          (ok (eql port 4243))
+          (kill-image process))))))
+
+(deftest port-file-prints-plainly
+  ;; backends print the port file into their start form with ~S
+  (let ((process-protocol:*process-backend* (or process-protocol:*process-backend*
+                                                (process-backend-uiop:use-uiop-process-backend)))
+        (repl-protocol:*default-image-command* '("no-such-ros-5a1c" "run" "--"))
+        (printed nil))
+    (multiple-value-bind (port process)
+        (with-readable-printer
+          (spawn-image
+           (lambda (port-file)
+             (setf printed (format nil "~S" port-file))
+             (list "(require :asdf)"
+                   (format nil "(with-open-file (o ~S :direction :output :if-exists :supersede) (write 4244 :stream o))" port-file)
+                   "(sleep 1)" "(uiop:quit 0)"))
+           :timeout 60))
+      (ok (eql port 4244))
+      (ok (eql 0 (search "\"" printed)) printed)
+      (kill-image process))))

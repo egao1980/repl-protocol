@@ -8,7 +8,9 @@
 (defclass swank-family-connection (wire-connection)
   ((parsers :initform (make-hash-table) :reader connection-parsers
             :documentation "Request id → function turning its :OK value into a result.")
-   (eval-counter :initform 0 :accessor connection-eval-counter))
+   (eval-counter :initform 0 :accessor connection-eval-counter)
+   (image-implementation :initform :unknown :accessor connection-image-implementation
+                         :documentation "IMAGE-IMPLEMENTATION's answer, once asked."))
   (:documentation "A wire connection to a Swank-like server."))
 
 (defgeneric rpc-symbol (connection operation)
@@ -354,8 +356,18 @@ for later inspection, and return (output printed-values id)."
               (progn (setf (compile-result-loaded-p result) t) result)))
         result)))
 
+(defun load-system-form (name)
+  "Code that loads system NAME (a string, or a symbol named as ASDF does).
+Strings go out in WIRE-FORM-STRING's plain syntax: SBCL prints a base-string
+readably as #A((n) BASE-CHAR . \"…\"), which other Lisps cannot read (#54)."
+  (format nil "(asdf:load-system ~A)"
+          (wire-form-string (if (symbolp name) (string-downcase name) (string name)))))
+
+(defun in-package-form (package)
+  (format nil "(in-package ~A)" (wire-form-string (string package))))
+
 (defmethod repl-load-system ((conn swank-family-connection) name)
-  (repl-eval conn (format nil "(asdf:load-system ~S)" (string name))))
+  (repl-eval conn (load-system-form name)))
 
 ;;; Debugger
 
@@ -427,6 +439,7 @@ with the values of the form strings ARGUMENTS, read in the request package."
            (resume-debugger conn (restart-arguments-form conn restart arguments) :package package)))))
 
 (defmethod repl-step ((conn swank-family-connection) frame &key (mode :into))
+  (require-capability conn :step 'repl-step)
   (resume-debugger conn (rpc conn (ecase mode (:into :step-into) (:next :step-next) (:out :step-out)) frame)))
 
 (defmethod repl-return-from-frame ((conn swank-family-connection) frame string)
@@ -603,7 +616,7 @@ read by another thread."
       (setf (repl-channel-cursor channel) (1+ index)))
     (drain-channel-output channel)          ; the banner
     (when package
-      (repl-channel-eval channel (format nil "(in-package ~S)" (string package))))
+      (repl-channel-eval channel (in-package-form package)))
     channel))
 
 (defun channel-settle (channel &key (timeout 5))
@@ -697,11 +710,30 @@ it: ask for the mode until it is no longer :DROP. A backend without the
     :trace-function
     :threads :kill-thread))
 
+(defparameter *stepping-implementations* '("SBCL")
+  "Images whose Swank / Slynk backend steps (SLDB-STEP-INTO and the rest). In
+the others STEP is the image's own terminal stepper: it waits on a terminal
+nobody answers (#53).")
+
+(defun image-implementation (conn)
+  "The image's implementation type (\"SBCL\", \"ECL\" …), asked once; NIL when
+the image cannot say (closed, no server)."
+  (let ((known (connection-image-implementation conn)))
+    (if (eq known :unknown)
+        (setf (connection-image-implementation conn)
+              (and (repl-connected-p conn)
+                   (handler-case (connection-info-implementation (repl-connection-info conn))
+                     (repl-error () nil))))
+        known)))
+
 (defmethod repl-capabilities ((conn swank-family-connection))
-  (if (handler-case (rpc-symbol conn :create-mrepl)
-        (repl-protocol-error () nil))
-      (append *swank-family-capabilities* '(:channels))
-      *swank-family-capabilities*))
+  (let ((caps (if (handler-case (rpc-symbol conn :create-mrepl)
+                    (repl-protocol-error () nil))
+                  (append *swank-family-capabilities* '(:channels))
+                  *swank-family-capabilities*)))
+    (if (member (image-implementation conn) *stepping-implementations* :test #'equalp)
+        caps
+        (remove :step caps))))
 
 ;;; :CONTEXT is the package
 

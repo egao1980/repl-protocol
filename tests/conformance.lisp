@@ -343,7 +343,7 @@
   (testing "capabilities: the full Lisp set"
     (ok (null (set-difference '(:eval :output :interrupt :eval-context :namespaces :load-unit
                                 :compile-string :compile-file :compiler-notes :redefine-function
-                                :break-on-error :backtrace :frame-locals :eval-in-frame :step
+                                :break-on-error :backtrace :frame-locals :eval-in-frame
                                 :restarts :restart-arguments :restart-frame :return-from-frame :inspect
                                 :describe :documentation :arglist :completions :apropos
                                 :find-definitions :xref :macroexpand :trace-function :threads)
@@ -582,15 +582,16 @@
         (setf (repl-event-listener conn) nil))))
 
   (abort-debugger conn)
-  (testing "stepping"
-    (repl-eval conn "(defun conformance-step (x) (declare (optimize (debug 3) (speed 0))) (let ((y (1+ x))) (* y 2)))")
-    (let ((state (repl-eval conn "(step (conformance-step 1))")))
-      (ok (typep state 'debugger-state) "STEP enters the stepper")
-      (let ((result (loop repeat 20
-                          for r = (repl-step conn 0 :mode :out)
-                          unless (typep r 'debugger-state) return r)))
-        (ok (typep result 'eval-result) "stepping out finishes the evaluation")
-        (ok (equal (and result (eval-result-values result)) '("4"))))))
+  (when (repl-capability-p conn :step)
+    (testing "stepping"
+      (repl-eval conn "(defun conformance-step (x) (declare (optimize (debug 3) (speed 0))) (let ((y (1+ x))) (* y 2)))")
+      (let ((state (repl-eval conn "(step (conformance-step 1))")))
+        (ok (typep state 'debugger-state) "STEP enters the stepper")
+        (let ((result (loop repeat 20
+                            for r = (repl-step conn 0 :mode :out)
+                            unless (typep r 'debugger-state) return r)))
+          (ok (typep result 'eval-result) "stepping out finishes the evaluation")
+          (ok (equal (and result (eval-result-values result)) '("4")))))))
 
   (abort-debugger conn)
   (let ((channel (handler-case (repl-open-channel conn)
