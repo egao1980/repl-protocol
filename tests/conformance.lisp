@@ -403,17 +403,18 @@
                (restart-info-arguments (nth (restart-index state name) (debugger-state-restarts state)))))
         (ok (every (lambda (r) (member (restart-info-arguments r) '(:none :some :unknown)))
                    (debugger-state-restarts state)))
+        #+(or sbcl ccl ecl abcl)
+        (flet ((reads (name)
+                 (restart-info-interactive-p (nth (restart-index state name) (debugger-state-restarts state)))))
+          ;; #43, #49: only a restart with its own :interactive reader reads its arguments
+          (ok (eq (reads "CONFORMANCE-ASK") t))
+          (ok (eq (reads "CONFORMANCE-USE") nil))
+          (ok (eq (reads "CONFORMANCE-SKIP") nil))
+          (ok (eq (takes "CONFORMANCE-ASK") :some)))
         #+sbcl
         (progn
           (ok (eq (takes "CONFORMANCE-USE") :some))
           (ok (eq (takes "CONFORMANCE-SKIP") :none))
-          (ok (eq (takes "CONFORMANCE-ASK") :some))
-          (flet ((reads (name)
-                   (restart-info-interactive-p (nth (restart-index state name) (debugger-state-restarts state)))))
-            ;; #43: only a restart with its own :interactive reader reads its arguments
-            (ok (eq (reads "CONFORMANCE-ASK") t))
-            (ok (eq (reads "CONFORMANCE-USE") nil))
-            (ok (eq (reads "CONFORMANCE-SKIP") nil)))
           ;; #44: an abort takes no value, whatever its &rest / &optional parameters
           (ok (every (lambda (r) (eq (restart-info-arguments r) :none))
                      (remove-if-not (lambda (r) (search "ABORT" (string (restart-info-name r)) :test #'char-equal))

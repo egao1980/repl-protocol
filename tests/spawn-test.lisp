@@ -146,3 +146,26 @@ launches a second Lisp that writes MARKER late (job-object descendants)."
              (ok (= 1 (count "--noinform" (repl-protocol::image-command cmd '("(+ 1 2)")) :test #'equal))
                  "one --noinform: a second one after the toplevel options is fatal")))
       (uiop:delete-directory-tree project :validate t :if-does-not-exist :ignore))))
+
+;;; #51: a startup failure prints its backtrace to the log, so a failure seen
+;;; once ("NIL is not a pathname") says where it came from.
+
+#+sbcl
+(deftest startup-failure-log-has-backtrace
+  (let ((repl-protocol:*default-image-command* '("no-such-ros-5a1c" "run" "--"))
+        (process-protocol:*process-backend* (or process-protocol:*process-backend*
+                                                (process-backend-uiop:use-uiop-process-backend))))
+    (let ((e (handler-case
+                 (repl-protocol:spawn-image
+                  (lambda (port-file)
+                    (declare (ignore port-file))
+                    (list "(require :asdf)"
+                          "(defun cl-user::repl-startup-probe-7d1a () (error \"probe failed 7d1a\"))"
+                          "(cl-user::repl-startup-probe-7d1a)"))
+                  :timeout 60)
+               (repl-spawn-error (e) e))))
+      (ok (typep e 'repl-spawn-error))
+      (when (typep e 'repl-spawn-error)
+        (ok (search "probe failed 7d1a" (repl-spawn-error-log e)))
+        (ok (search "REPL-STARTUP-PROBE-7D1A" (string-upcase (repl-spawn-error-log e)))
+            "the backtrace names the failing frame")))))

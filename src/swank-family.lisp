@@ -117,9 +117,16 @@
                           (cl:error () :unknown))
                  #-sbcl :unknown)
                (#4=#:interactive
-                 #+sbcl (cl:if (cl:ignore-errors (sb-kernel::restart-interactive-function #2#)) \"T\" \"NIL\")
-                 #-sbcl (cl:if (cl:and #2# (cl:member (cl:restart-name #2#) '(cl:abort cl:continue cl:muffle-warning)))
-                                \"NIL\" \"UNKNOWN\"))
+                 (cl:handler-case
+                     (cl:if #+sbcl (sb-kernel::restart-interactive-function #2#)
+                            #+ccl (ccl::%restart-interactive #2#)
+                            #+ecl (si::restart-interactive-function #2#)
+                            #+abcl (system::restart-interactive-function #2#)
+                            #-(or sbcl ccl ecl abcl)
+                            (cl:if (cl:and #2# (cl:member (cl:restart-name #2#) '(cl:abort cl:continue cl:muffle-warning)))
+                                   cl:nil (cl:error \"unknown\"))
+                            \"T\" \"NIL\")
+                   (cl:error () \"UNKNOWN\")))
                (#5=#:required
                  (cl:and (cl:listp #3#)
                          (cl:loop for #6=#:p in #3#
@@ -137,8 +144,8 @@
   "Read and run in the image: restarts → (arguments interactive) each, arguments
 \"NONE\", \"SOME\" or \"UNKNOWN\", interactive \"T\", \"NIL\" or \"UNKNOWN\".
 An :INTERACTIVE reader or a required parameter means arguments (only &OPTIONAL /
-&REST: none); the lambda list and the reader where the Lisp keeps them (SBCL),
-else what CLHS says of the standard restarts.")
+&REST: none). The reader where the Lisp keeps it (SBCL, CCL, ECL, ABCL: #49),
+the lambda list on SBCL, else what CLHS says of the standard restarts.")
 
 (defun note-restart-arguments (conn state)
   "Ask the image which of STATE's restarts take arguments (RESTART-INFO-ARGUMENTS),
