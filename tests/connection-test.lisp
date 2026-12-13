@@ -569,6 +569,17 @@
         (ok (repl-capability-p conn :eval))
         (unless steps (ok (signals (repl-step conn 0) 'repl-not-supported) "REPL-STEP refuses"))))))
 
+(deftest open-channel-without-mrepl-names-the-protocol-function
+  ;; #23: Swank has no CREATE-MREPL; the refusal names REPL-OPEN-CHANNEL, which
+  ;; OPERATION-CAPABILITY maps to :CHANNELS
+  (with-fake-server (conn 'image-kind-test-connection)
+    (setf (slot-value conn 'kind) "SBCL")
+    (ok (not (repl-capability-p conn :channels)))
+    (let ((operation (handler-case (progn (repl-open-channel conn) :opened)
+                       (repl-not-supported (c) (repl-not-supported-operation c)))))
+      (ok (eq operation 'repl-open-channel) (prin1-to-string operation))
+      (ok (eq (operation-capability operation) :channels)))))
+
 (defun %starts-as-itself (impl)
   (let ((expect (cdr (assoc (repl-protocol::lisp-family impl)
                             '(("ccl" . "Clozure") ("ecl" . "ECL") ("abcl" . "Armed Bear"))

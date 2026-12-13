@@ -522,10 +522,6 @@ with the values of the form strings ARGUMENTS, read in the request package."
 
 ;;; Channels (Slynk mrepl)
 
-(defun supported-rpc (conn operation)
-  (handler-case (rpc-symbol conn operation)
-    (repl-protocol-error () (error 'repl-not-supported :operation operation))))
-
 (defun prompt-message-p (message)
   (and (consp message) (wire-symbol= (first message) "PROMPT")))
 
@@ -600,7 +596,7 @@ read by another thread."
                                 :entry entry :aborted aborted :reason reason)))
 
 (defmethod repl-open-channel ((conn swank-family-connection) &key package)
-  (supported-rpc conn :create-mrepl)
+  (require-capability conn :channels 'repl-open-channel)
   (let* ((remote-id (bt2:with-lock-held ((wire-lock conn)) (incf (wire-next-channel-id conn))))
          (channel (make-instance 'repl-channel :connection conn :remote-id remote-id)))
     (bt2:with-lock-held ((wire-lock conn))
