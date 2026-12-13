@@ -210,6 +210,15 @@ image is Clozure CL."
                  "one --noinform: a second one after the toplevel options is fatal")))
       (uiop:delete-directory-tree project :validate t :if-does-not-exist :ignore))))
 
+(deftest current-lisp-command-is-exported
+  ;; #64: callers that start a child of this Lisp use it by its exported name
+  (ok (eq :external (nth-value 1 (find-symbol "CURRENT-LISP-COMMAND" '#:repl-protocol))))
+  (let ((command (repl-protocol:current-lisp-command)))
+    #+(or sbcl ccl ecl) (ok (and (consp command) (every #'stringp command)) "argv of this Lisp")
+    #+sbcl (ok (equal (first command) (uiop:native-namestring sb-ext:*runtime-pathname*)))
+    #+sbcl (ok (member "--no-userinit" command :test #'equal) "without init files")
+    #-(or sbcl ccl ecl) (ok (null command) "NIL where this Lisp cannot start itself")))
+
 ;;; #51: a startup failure prints its backtrace to the log, so a failure seen
 ;;; once ("NIL is not a pathname") says where it came from.
 
