@@ -43,21 +43,24 @@
                         (send (list :return (list :abort "restarted") pending-debug))
                         (send (list :return (list :ok nil) id)))
                        ((or (string= op "RESTART-FRAME")
-                            (and (string= op "EVAL-IN-FRAME") (search "restart-frame" (second form))))
+                            (and (string= op "EVAL-IN-FRAME-AUX") (search "restart-frame" (third form))))
                         ;; #25: the frame is re-entered: the request that asked aborts, the
                         ;; level closes, and the interrupted request goes on to its reply
                         (send (list :return (list :abort nil) id))
                         (send (list :debug-return 1 1 nil))
                         (send (list :return (list :ok (list "" (list "7") 1)) pending-debug)))
-                       ((string= op "EVAL-IN-FRAME")
-                        (when (search "defun" (second form))
-                          ;; #26: a redefinition in the frame prints its warning, then returns the name
-                          (send (list :write-string (format nil "WARNING: redefining COMMON-LISP-USER::F in DEFUN~%"))))
-                        (send (list :return (list :ok (cond ((search "defun" (second form)) "F")
-                                                            ;; #68: Swank pprints the value between newlines
-                                                            ((search "pprinted" (second form)) (format nil "~%NAME~%"))
-                                                            (t "42")))
-                                    id)))
+                       ((string= op "EVAL-IN-FRAME-AUX")
+                        ;; #70: (eval-in-frame-aux frame string package print); the print
+                        ;; function's list of PRIN1 strings comes back
+                        (let ((code (third form)))
+                          (when (search "defun" code)
+                            ;; #26: a redefinition in the frame prints its warning, then returns the name
+                            (send (list :write-string (format nil "WARNING: redefining COMMON-LISP-USER::F in DEFUN~%"))))
+                          (send (list :return (list :ok (cond ((search "defun" code) (list "F"))
+                                                              ((search "(values 1 2)" code) (list "1" "2"))
+                                                              ((search "(values)" code) nil)
+                                                              (t (list "42"))))
+                                      id))))
                        ((and (string= op "APPLY") (search "(cancel)" (prin1-to-string (alexandria:flatten form))))
                         ;; #45: the restart's read is left: its request aborts back to the level,
                         ;; which the image sends again
@@ -524,11 +527,12 @@
           "the warning is output"))
     (ok (eval-result-aborted-p (repl-invoke-restart conn 0)))))
 
-(deftest frame-eval-value-is-trimmed
-  ;; #68: a value Swank wraps in newlines comes back bare, as on Slynk
+(deftest frame-eval-values-one-per-line
+  ;; #70: each value printed with PRIN1, one per line, on Swank and Slynk alike
   (with-fake-server (conn 'debugger-test-connection)
     (let ((state (fail-request conn)))
-      (ok (equal (repl-eval-in-frame conn 0 "pprinted") "NAME"))
+      (ok (equal (repl-eval-in-frame conn 0 "(values 1 2)") (format nil "1~%2")))
+      (ok (equal (repl-eval-in-frame conn 0 "(values)") "") "no values: empty string")
       (ok (eq (repl-debugger-state conn) state) "the level stays"))
     (repl-invoke-restart conn 0)))
 

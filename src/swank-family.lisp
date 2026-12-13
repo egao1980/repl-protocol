@@ -400,12 +400,27 @@ readably as #A((n) BASE-CHAR . \"…\"), which other Lisps cannot read (#54)."
 (defmethod repl-frame-source ((conn swank-family-connection) frame)
   (parse-location (in-debugger conn (rpc conn :frame-source-location frame))))
 
+(defun frame-eval-form (conn frame string package)
+  "Server form: evaluate STRING in FRAME as the servers' own frame eval does
+(EVAL-IN-FRAME-AUX: same reader, package and SLDB variables on Swank and
+Slynk), printing each value with PRIN1. → list of printed values (#70)."
+  (let ((vals (wsym (wire-connection-rpc-package conn) "VALS")))
+    (server-form conn "EVAL-IN-FRAME-AUX" frame string package
+                 (cl-form "FUNCTION"
+                          (cl-form "LAMBDA" (list vals)
+                                   (cl-form "MAPCAR" (list (wsym "COMMON-LISP" "FUNCTION")
+                                                           (wsym "COMMON-LISP" "PRIN1-TO-STRING"))
+                                            vals))))))
+
 (defmethod repl-eval-in-frame ((conn swank-family-connection) frame string &key package)
-  ;; #68: Swank's PPRINT-EVAL-STRING-IN-FRAME wraps the value in newlines,
-  ;; Slynk's EVAL-STRING-IN-FRAME does not: both give the bare string
-  (let ((r (in-debugger conn (rpc conn :eval-in-frame string frame (or package "COMMON-LISP-USER"))
+  ;; #68, #70: Swank's PPRINT-EVAL-STRING-IN-FRAME and Slynk's
+  ;; EVAL-STRING-IN-FRAME print differently (newlines, #x… radix echo, ", "):
+  ;; both now print each value with PRIN1, one per line
+  (let ((r (in-debugger conn (frame-eval-form conn frame string (or package "COMMON-LISP-USER"))
                         :package package :follow t)))
-    (if (stringp r) (string-trim '(#\Newline #\Return) r) r)))
+    (if (listp r)
+        (format nil "~{~A~^~%~}" r)
+        r)))
 
 (defun resume-debugger (conn form &key package)
   "Send FORM in the innermost debugger's thread (it resumes the thread: a restart

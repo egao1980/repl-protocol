@@ -692,7 +692,14 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
     (let ((outer (repl-eval conn "(error \"outer\")")))
       (ok (typep outer 'debugger-state))
       (let ((r (repl-eval-in-frame conn 0 ":conformance-name")))
-        (ok (equal r ":CONFORMANCE-NAME") (format nil "no wrapping newlines: ~S" r)))))
+        (ok (equal r ":CONFORMANCE-NAME") (format nil "no wrapping newlines: ~S" r)))
+      ;; #70: a number is PRIN1'd (no radix echo), values one per line
+      (let ((r (repl-eval-in-frame conn 0 "42")))
+        (ok (equal r "42") (format nil "a number prints plain: ~S" r)))
+      (let ((r (repl-eval-in-frame conn 0 "(values 1 :two \"three\")")))
+        (ok (equal r (format nil "1~%:TWO~%\"three\"")) (format nil "values one per line: ~S" r)))
+      (let ((r (repl-eval-in-frame conn 0 "(values)")))
+        (ok (equal r "") (format nil "no values: ~S" r)))))
   (abort-debugger conn)
   (testing "a defun in a frame redefines and keeps the level (#26)"
     (repl-eval conn "(defun cl-user::conformance-redef (x) (error \"redef ~A\" x))")
