@@ -131,6 +131,69 @@ launches a second Lisp that writes MARKER late (job-object descendants)."
             (equal "sbcl" (repl-protocol::this-lisp-family)))
         "no -L: as this Lisp")))
 
+;;; #58: a command that names its own Lisp (`ros -L ccl-bin …`) runs that
+;;; Lisp, also when it is *DEFAULT-IMAGE-COMMAND* and this Lisp runs under
+;;; Roswell: no second `-L <this impl>`, no SBCL-only options. The child
+;;; gets none of the variables Roswell set for this Lisp.
+
+(deftest command-with-its-own-lisp-keeps-it
+  (let ((impl "sbcl-bin/system"))
+    (ok (equal '("/usr/bin/ros" "-L" "ccl-bin" "+Q" "run" "--")
+               (repl-protocol::with-roswell-impl '("/usr/bin/ros" "-L" "ccl-bin" "+Q" "run" "--") impl))
+        "-L given: not added")
+    (ok (equal '("ros" "--lisp" "ecl" "run" "--")
+               (repl-protocol::with-roswell-impl '("ros" "--lisp" "ecl" "run" "--") impl))
+        "--lisp given: not added")))
+
+(deftest image-environment-drops-roswell-variables
+  (flet ((unset-p (name env)
+           (let ((entry (assoc name env :test #'equal)))
+             (and entry (null (cdr entry))))))
+    (let ((ros (repl-protocol::image-environment '("/opt/bin/ros" "-L" "ccl-bin" "+Q" "run" "--") nil)))
+      (ok (unset-p "ROS_OPTS" ros) "ros child: no ROS_OPTS")
+      (ok (unset-p "SBCL_HOME" ros) "ros child: no SBCL_HOME"))
+    (let ((inner (repl-protocol::image-environment '("cl-repo" "run" "--" "ros" "-L" "ccl-bin" "+Q" "run" "--") nil)))
+      (ok (unset-p "SBCL_HOME" inner) "ros after cl-repo run --: as ros"))
+    (let ((plain (repl-protocol::image-environment '("/usr/bin/sbcl" "--core" "x.core") nil)))
+      (ok (unset-p "ROS_OPTS" plain) "any child: no ROS_OPTS")
+      (ok (not (assoc "SBCL_HOME" plain :test #'equal)) "not ros: SBCL_HOME kept"))
+    (let ((env (repl-protocol::image-environment '("ros" "run" "--") '(("ROS_OPTS" . "x") ("A" . "b")))))
+      (ok (equal "x" (cdr (assoc "ROS_OPTS" (process-protocol:merge-environment env) :test #'equal)))
+          "the caller's ENV wins")
+      (ok (equal "b" (cdr (assoc "A" (process-protocol:merge-environment env) :test #'equal)))))))
+
+(defun %spawn-lisp-type (impl &key default)
+  "Spawn `ros -L IMPL` (as *DEFAULT-IMAGE-COMMAND* when DEFAULT) while this
+process looks like an SBCL run by Roswell (ROS_OPTS). → port: 4246 when the
+image is Clozure CL."
+  (let* ((process-protocol:*process-backend* (or process-protocol:*process-backend*
+                                                 (process-backend-uiop:use-uiop-process-backend)))
+         (command (list "ros" "-L" impl "+Q" "run" "--"))
+         (repl-protocol:*default-image-command* (if default command repl-protocol:*default-image-command*))
+         (saved (process-protocol:environment-variable "ROS_OPTS")))
+    (setf (process-protocol:environment-variable "ROS_OPTS")
+          "((\"verbose\"\"0\")(\"impl\"\"sbcl-bin/system\")(\"dynamic-space-size\"\"4096\"))")
+    (unwind-protect
+         (multiple-value-bind (port process)
+             (with-readable-printer
+               (spawn-image
+                (lambda (port-file)
+                  (list (format nil "(with-open-file (o ~A :direction :output :if-exists :supersede) (write (if (search \"Clozure\" (lisp-implementation-type)) 4246 1) :stream o))"
+                                (wire-form-string port-file))
+                        "(sleep 1)"))
+                :command (if default repl-protocol:*default-image-command* command)
+                :timeout 120))
+           (kill-image process)
+           port)
+      (setf (process-protocol:environment-variable "ROS_OPTS") saved))))
+
+(deftest ros-child-of-a-roswell-host-runs-its-own-lisp
+  (let ((ccl (find "ccl" (%other-lisps) :key #'repl-protocol::lisp-family :test #'string=)))
+    (unless ccl (skip "no CCL that ros starts as itself"))
+    (when ccl
+      (ok (eql 4246 (%spawn-lisp-type ccl :default t)) "as the default command")
+      (ok (eql 4246 (%spawn-lisp-type ccl)) "as :command"))))
+
 #+sbcl
 (deftest project-image-command-without-ros-wraps-this-lisp
   (let ((project (%scratch-directory))

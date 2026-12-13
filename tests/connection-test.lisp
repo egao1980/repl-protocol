@@ -584,14 +584,19 @@
       (ok (eq (operation-capability operation) :channels)))))
 
 (defun %starts-as-itself (impl)
+  "True when `ros -L IMPL` starts that Lisp, with the environment SPAWN-IMAGE
+gives a child. Otherwise prints what it printed (cl-workspace#243)."
   (let ((expect (cdr (assoc (repl-protocol::lisp-family impl)
                             '(("ccl" . "Clozure") ("ecl" . "ECL") ("abcl" . "Armed Bear"))
-                            :test #'string=))))
-    (multiple-value-bind (code out)
-        (handler-case (process-protocol:run (list "ros" "-L" impl "+Q" "-e" "(princ (lisp-implementation-type))" "-q")
-                                            :output :string)
-          (error () nil))
-      (and (eql code 0) expect (search expect out) t))))
+                            :test #'string=)))
+        (command (list "ros" "-L" impl "+Q" "-e" "(princ (lisp-implementation-type))" "-q")))
+    (multiple-value-bind (code out err)
+        (handler-case (process-protocol:run command :output :string :error-output :string
+                                                    :env (repl-protocol::image-environment command nil))
+          (error (e) (values nil "" (princ-to-string e))))
+      (or (and (eql code 0) expect (search expect out) t)
+          (progn (format t "~&;; ~A does not start as itself (exit ~A):~%~A~A~%" impl code out err)
+            nil)))))
 
 (defun %other-lisps ()
   "Roswell impls installed here for CCL, ECL and ABCL, one per family, that
