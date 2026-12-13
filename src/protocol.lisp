@@ -18,10 +18,20 @@ trips it.")
 (defclass repl-backend () ()
   (:documentation "A wire dialect (Swank, Slynk, …). Backends subclass."))
 
+(defstruct (turn (:constructor make-turn ()))
+  "Whose turn it is on a connection (#60): a recursive lock whose waits can time out."
+  (lock (bt2:make-lock :name "repl turn"))
+  (cv (bt2:make-condition-variable))
+  (owner nil)
+  (depth 0 :type fixnum))
+
 (defclass repl-connection ()
   ((backend :initarg :backend :reader connection-backend)
    (process :initarg :process :initform nil :accessor connection-process
-            :documentation "PROCESS-PROTOCOL handle when the image was spawned."))
+            :documentation "PROCESS-PROTOCOL handle when the image was spawned.")
+   (turn :initform (make-turn) :reader connection-turn
+         :documentation "Held by the call whose turn it is (#60): every call on a
+serial connection, debugger calls on any connection. See WITH-TURN."))
   (:documentation "A live session with one Lisp image."))
 
 ;;; Lifecycle
@@ -36,6 +46,13 @@ trips it.")
   (:documentation "Close CONNECTION; with KILL also stop a spawned image."))
 
 (defgeneric repl-connected-p (connection) (:documentation "True while CONNECTION's wire is open."))
+
+(defgeneric repl-concurrent-p (connection)
+  (:documentation "True when calls on CONNECTION from several threads may run side
+by side: its wire matches each reply to its request and keeps output per
+request (the Swank family). NIL, the default: repl-protocol gives the calls
+one at a time. Debugger calls take turns on every connection (#60).")
+  (:method ((connection t)) nil))
 
 (defgeneric repl-connection-info (connection)
   (:documentation "→ CONNECTION-INFO."))
