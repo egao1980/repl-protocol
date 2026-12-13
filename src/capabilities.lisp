@@ -143,11 +143,4 @@ keys), :NONE, or the number of optional parameters."
 (define-unsupported repl-trace 1)
 (define-unsupported repl-untrace 1)
 
-(defmethod repl-invoke-restart :around ((connection repl-connection) restart
-                                        &key level (arguments nil arguments-p) package)
-  (declare (ignore restart level arguments package))
-  (when arguments-p
-    (require-capability connection :restart-arguments 'repl-invoke-restart))
-  (call-next-method))
-
 (defmethod repl-indentation ((connection repl-connection)) '())
