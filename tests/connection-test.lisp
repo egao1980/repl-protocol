@@ -132,12 +132,15 @@
                                                             :element-type '(unsigned-byte 8)))
             (,thread (bt2:make-thread
                       (lambda ()
-                        (let ((client (usocket:socket-accept ,listener)))
-                          (unwind-protect
-                               (handler-case (fake-server-loop (usocket:socket-stream client))
-                                 (stream-error () nil))
-                            (handler-case (usocket:socket-close client)
-                              (stream-error () nil)))))
+                        (let ((client (handler-case (usocket:socket-accept ,listener)
+                                        ;; the body was done, and the listener closed, before the accept
+                                        (usocket:socket-error () nil))))
+                          (when client
+                            (unwind-protect
+                                 (handler-case (fake-server-loop (usocket:socket-stream client))
+                                   (stream-error () nil))
+                              (handler-case (usocket:socket-close client)
+                                (stream-error () nil))))))
                       :name "fake swank"))
             (,conn (open-wire-connection ,class "127.0.0.1"
                                          (usocket:get-local-port ,listener)
