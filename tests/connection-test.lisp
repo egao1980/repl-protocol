@@ -566,19 +566,32 @@
         (ok (repl-capability-p conn :eval))
         (unless steps (ok (signals (repl-step conn 0) 'repl-not-supported) "REPL-STEP refuses"))))))
 
+(defun %starts-as-itself (impl)
+  (let ((expect (cdr (assoc (repl-protocol::lisp-family impl)
+                            '(("ccl" . "Clozure") ("ecl" . "ECL") ("abcl" . "Armed Bear"))
+                            :test #'string=))))
+    (multiple-value-bind (code out)
+        (handler-case (process-protocol:run (list "ros" "-L" impl "+Q" "-e" "(princ (lisp-implementation-type))" "-q")
+                                            :output :string)
+          (error () nil))
+      (and (eql code 0) expect (search expect out) t))))
+
 (defun %other-lisps ()
-  "Roswell impls installed here for CCL, ECL and ABCL, one per family."
+  "Roswell impls installed here for CCL, ECL and ABCL, one per family, that
+start as that Lisp (a CI slot's Roswell may start another)."
   (multiple-value-bind (code out)
       (handler-case (process-protocol:run '("ros" "list" "installed") :output :string)
         (error () nil))
     (when (eql code 0)
-      (remove-duplicates
-       (loop for line in (uiop:split-string out :separator '(#\Newline))
-             for impl = (subseq line 0 (or (position #\/ line) (length line)))
-             when (and (position #\/ line)
-                       (member (repl-protocol::lisp-family impl) '("ccl" "ecl" "abcl") :test #'string=))
-               collect impl)
-       :test #'string=))))
+      (remove-if-not
+       #'%starts-as-itself
+       (remove-duplicates
+        (loop for line in (uiop:split-string out :separator '(#\Newline))
+              for impl = (subseq line 0 (or (position #\/ line) (length line)))
+              when (and (position #\/ line)
+                        (member (repl-protocol::lisp-family impl) '("ccl" "ecl" "abcl") :test #'string=))
+                collect impl)
+        :test #'string=)))))
 
 (deftest image-forms-read-on-other-lisps
   ;; each installed Lisp reads the registry and load-system forms this host prints
