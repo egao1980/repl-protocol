@@ -83,6 +83,11 @@
         "KEEP-WAITING waits for the turn")
     (bt2:join-thread slow)))
 
+(deftest restart-arguments-still-checked
+  ;; the turn's :AROUND on REPL-INVOKE-RESTART keeps the capability check
+  (let ((conn (make-instance 'counting-connection)))
+    (ok (signals (repl-invoke-restart conn 0 :arguments '("1")) 'repl-not-supported))))
+
 (deftest swank-eval-ids-are-unique
   ;; each evaluation's values are kept in the image under their own id
   (let ((conn (make-instance 'swank-family-connection :socket nil :stream nil :rpc-package "SWANK")))

@@ -107,7 +107,15 @@ connection. LAMBDA-LIST follows the connection parameter."
 (define-turn repl-frame-locals (frame) :always t)
 (define-turn repl-frame-source (frame) :always t)
 (define-turn repl-eval-in-frame (frame string &rest keys &key &allow-other-keys) :always t)
-(define-turn repl-invoke-restart (restart &rest keys &key &allow-other-keys) :always t)
+(defmethod repl-invoke-restart :around ((connection repl-connection) restart
+                                        &key level (arguments nil arguments-p) package
+                                        &allow-other-keys)
+  ;; one :AROUND per class and qualifier: the capability check lives here too
+  (declare (ignore restart level arguments package))
+  (when arguments-p
+    (require-capability connection :restart-arguments 'repl-invoke-restart))
+  (with-turn (connection)
+    (call-next-method)))
 (define-turn repl-step (frame &rest keys &key &allow-other-keys) :always t)
 (define-turn repl-return-from-frame (frame string) :always t)
 (define-turn repl-restart-frame (frame) :always t)
