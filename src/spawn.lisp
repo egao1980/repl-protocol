@@ -92,8 +92,9 @@ child's registry (a `cl-repo run` form, CL_SOURCE_REGISTRY, the defaults) is
 kept after them. NIL when this image finds none of NAMES."
   (let ((dirs (system-directories names)))
     (when dirs
-      (format nil "(let ((p asdf/source-registry:*source-registry-parameter*)) (asdf:initialize-source-registry (append '(:source-registry~{ (:directory ~S)~}) (if (and (consp p) (eq (first p) :source-registry)) (rest p) '(:inherit-configuration)))))"
-              dirs))))
+      (format nil "(let ((p asdf/source-registry:*source-registry-parameter*)) (asdf:initialize-source-registry (append '(:source-registry~{ (:directory ~A)~}) (if (and (consp p) (eq (first p) :source-registry)) (rest p) '(:inherit-configuration)))))"
+              ;; SBCL namestrings are base-strings: plain syntax for any Lisp (#54)
+              (mapcar #'wire-form-string dirs)))))
 
 (defun image-command (command forms)
   "Argument list for COMMAND running FORMS. When COMMAND is the default (Roswell),
@@ -200,6 +201,12 @@ THUNK is just called."
   #-(and sbcl unix)
   (funcall thunk))
 
+(defun plain-string (string)
+  "STRING as a string of CHARACTER. SBCL namestrings are base-strings, which
+it prints readably as #A((n) BASE-CHAR . \"…\"): other Lisps cannot read
+that (#54)."
+  (coerce string '(simple-array character (*))))
+
 (defun spawn-image (forms-function &key (command *default-image-command*) directory env (timeout 180))
   "Launch an image. FORMS-FUNCTION gets the port-file namestring and returns the
 --eval forms (strings) that start a server writing its port there. The image
@@ -209,7 +216,7 @@ starts with SIGTTIN and SIGTTOU ignored (CALL-IGNORING-TTY-STOPS).
          (dir (uiop:temporary-directory))
          (port-file (merge-pathnames (format nil "repl-~A.port" stamp) dir))
          (log-file (merge-pathnames (format nil "repl-~A.log" stamp) dir))
-         (cmd (image-command command (startup-forms (funcall forms-function (namestring port-file)))))
+         (cmd (image-command command (startup-forms (funcall forms-function (plain-string (namestring port-file))))))
          (process (handler-case
                       (call-ignoring-tty-stops
                        (lambda ()
