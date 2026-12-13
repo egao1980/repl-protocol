@@ -401,8 +401,11 @@ readably as #A((n) BASE-CHAR . \"…\"), which other Lisps cannot read (#54)."
   (parse-location (in-debugger conn (rpc conn :frame-source-location frame))))
 
 (defmethod repl-eval-in-frame ((conn swank-family-connection) frame string &key package)
-  (in-debugger conn (rpc conn :eval-in-frame string frame (or package "COMMON-LISP-USER"))
-               :package package :follow t))
+  ;; #68: Swank's PPRINT-EVAL-STRING-IN-FRAME wraps the value in newlines,
+  ;; Slynk's EVAL-STRING-IN-FRAME does not: both give the bare string
+  (let ((r (in-debugger conn (rpc conn :eval-in-frame string frame (or package "COMMON-LISP-USER"))
+                        :package package :follow t)))
+    (if (stringp r) (string-trim '(#\Newline #\Return) r) r)))
 
 (defun resume-debugger (conn form &key package)
   "Send FORM in the innermost debugger's thread (it resumes the thread: a restart

@@ -688,6 +688,12 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
       (abort-debugger conn)
       (ok (null (repl-debugger-state conn)))))
   (abort-debugger conn)
+  (testing "a frame eval gives the bare printed value (#68)"
+    (let ((outer (repl-eval conn "(error \"outer\")")))
+      (ok (typep outer 'debugger-state))
+      (let ((r (repl-eval-in-frame conn 0 ":conformance-name")))
+        (ok (equal r ":CONFORMANCE-NAME") (format nil "no wrapping newlines: ~S" r)))))
+  (abort-debugger conn)
   (testing "a defun in a frame redefines and keeps the level (#26)"
     (repl-eval conn "(defun cl-user::conformance-redef (x) (error \"redef ~A\" x))")
     (let* ((state (repl-eval conn "(cl-user::conformance-redef 1)"))
