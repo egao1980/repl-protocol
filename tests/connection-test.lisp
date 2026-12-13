@@ -53,7 +53,11 @@
                         (when (search "defun" (second form))
                           ;; #26: a redefinition in the frame prints its warning, then returns the name
                           (send (list :write-string (format nil "WARNING: redefining COMMON-LISP-USER::F in DEFUN~%"))))
-                        (send (list :return (list :ok (if (search "defun" (second form)) "F" "42")) id)))
+                        (send (list :return (list :ok (cond ((search "defun" (second form)) "F")
+                                                            ;; #68: Swank pprints the value between newlines
+                                                            ((search "pprinted" (second form)) (format nil "~%NAME~%"))
+                                                            (t "42")))
+                                    id)))
                        ((and (string= op "APPLY") (search "(cancel)" (prin1-to-string (alexandria:flatten form))))
                         ;; #45: the restart's read is left: its request aborts back to the level,
                         ;; which the image sends again
@@ -519,6 +523,14 @@
       (ok (find-if (lambda (e) (and (eq (first e) :output) (search "redefining" (second e)))) seen)
           "the warning is output"))
     (ok (eval-result-aborted-p (repl-invoke-restart conn 0)))))
+
+(deftest frame-eval-value-is-trimmed
+  ;; #68: a value Swank wraps in newlines comes back bare, as on Slynk
+  (with-fake-server (conn 'debugger-test-connection)
+    (let ((state (fail-request conn)))
+      (ok (equal (repl-eval-in-frame conn 0 "pprinted") "NAME"))
+      (ok (eq (repl-debugger-state conn) state) "the level stays"))
+    (repl-invoke-restart conn 0)))
 
 (deftest prompts-get-an-answer
   ;; #10: :read-from-minibuffer / :y-or-n-p are answered, NIL (C-g) by default
