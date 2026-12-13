@@ -15,16 +15,14 @@
                             (eval `(defun ,name (&rest args) args)))
                           'sb-ext:package-lock-violation)
                  (format nil "~S stays the protocol's" name))
-          (sb-ext:without-package-locks
-            (setf (fdefinition name) before)))))
+          (sb-ext:without-package-locks (setf (fdefinition name) before)))))
     (let ((before (macro-function 'repl-protocol:define-unsupported)))
       (unwind-protect
            (ok (signals (let ((*package* (find-package '#:repl-protocol/tests)))
                           (eval '(defmacro repl-protocol:define-unsupported (&body body) body)))
                         'sb-ext:package-lock-violation)
                "a protocol macro stays too")
-        (sb-ext:without-package-locks
-         (setf (macro-function 'repl-protocol:define-unsupported) before)))))
+        (sb-ext:without-package-locks (setf (macro-function 'repl-protocol:define-unsupported) before)))))
   #-sbcl
   (skip "package locks are SBCL only"))
 
