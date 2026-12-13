@@ -175,6 +175,28 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
                                 (lambda (i) (funcall (nth (mod i (length ops)) ops) (+ 1000 i))))
               (ok finished "no call hangs")
               (ok (null (bad results)) (format nil "each call gets its own result: ~S" (bad results))))))
+        (when (and (has :inspect) (phrase :inspect))
+          (testing "concurrent inspect sequences under WITH-REPL-TURN (#63)"
+            (destructuring-bind (code expect) (phrase :inspect)
+              (multiple-value-bind (results finished)
+                  (run-in-threads threads
+                                  (lambda (i)
+                                    (declare (ignore i))
+                                    (with-repl-turn (conn)
+                                      (let* ((view (repl-inspect conn code))
+                                             (part (and (typep view 'inspector-view)
+                                                        (find :value (inspector-view-parts view)
+                                                              :key #'inspector-part-kind))))
+                                        (cond ((not (typep view 'inspector-view)) (list :inspect (result-text view)))
+                                              ((null part) :ok)
+                                              (t (repl-inspect-part conn (inspector-part-index part))
+                                                 (let ((back (repl-inspector-pop conn)))
+                                                   (if (and (typep back 'inspector-view)
+                                                            (search expect (inspector-view-title back) :test #'char-equal))
+                                                       :ok
+                                                       (list :pop (and back (inspector-view-title back)))))))))))
+                (ok finished "no sequence hangs")
+                (ok (null (bad results)) (format nil "each sequence finds its own object again: ~S" (bad results)))))))
 
         (when (and (has :break-on-error) (phrase :error))
           (testing "a debugger stop beside concurrent evaluations (#60)"

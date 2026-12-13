@@ -1,3 +1,9 @@
+#+sbcl
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  ;; #20: a newer version may add exports to the loaded, locked package
+  (when (find-package '#:repl-protocol)
+    (sb-ext:unlock-package '#:repl-protocol)))
+
 (defpackage #:repl-protocol
   (:use #:cl)
   (:nicknames #:stack-repl)
@@ -228,4 +234,14 @@
    #:restart-info-interactive-p
    #:repl-debugger-states
    #:repl-concurrent-p
+   #:with-repl-turn
    #:current-lisp-command))
+
+#+sbcl
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  ;; #20: backends :USE this package. Locked, a DEFUN, DEFMACRO, FLET or
+  ;; DEFSTRUCT of a protocol name in a backend signals
+  ;; SB-EXT:PACKAGE-LOCK-VIOLATION instead of replacing the helper for the
+  ;; whole image. Methods on the protocol's generic functions stay allowed;
+  ;; this package's own files (in-package REPL-PROTOCOL) are not affected.
+  (sb-ext:lock-package '#:repl-protocol))
