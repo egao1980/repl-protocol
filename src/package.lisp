@@ -227,4 +227,5 @@
    #:restart-info-arguments
    #:restart-info-interactive-p
    #:repl-debugger-states
-   #:repl-concurrent-p))
+   #:repl-concurrent-p
+   #:current-lisp-command))
