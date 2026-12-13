@@ -62,13 +62,44 @@ else this Lisp's (the default command spawns the same Lisp)."
         (lisp-family (second tail))
         (this-lisp-family))))
 
+(defun names-lisp-p (command)
+  "True when COMMAND picks its Lisp itself (a `-L` / `--lisp` argument)."
+  (and (or (member "-L" command :test #'equal)
+           (member "--lisp" command :test #'equal))
+       t))
+
+(defun roswell-program-p (program)
+  "True when PROGRAM (a name or path) is Roswell's `ros`."
+  (and (stringp program)
+       (string-equal (pathname-name (uiop:parse-native-namestring program)) "ros")))
+
 (defun with-roswell-impl (command &optional (impl (roswell-impl)))
   "COMMAND (the default) with `-L IMPL` after the program when the program is
 Roswell and this Lisp runs under Roswell as IMPL (ROSWELL-IMPL), so the image
-is this same Lisp."
-  (if (and impl (string-equal (pathname-name (uiop:parse-native-namestring (first command))) "ros"))
+is this same Lisp. A command that names its own Lisp (NAMES-LISP-P) is kept:
+a second `-L` ran that Lisp with this one's options (#58)."
+  (if (and impl (roswell-program-p (first command)) (not (names-lisp-p command)))
       (list* (first command) "-L" impl (rest command))
       command))
+
+(defparameter *roswell-environment-variables* '("SBCL_HOME" "CMUCLLIB" "CCL_DEFAULT_DIRECTORY")
+  "Variables Roswell sets (or clears) for the Lisp it runs, besides ROS_OPTS
+(roswell src/cmd-run*.c). A Roswell child sets them again for its own Lisp;
+inherited, they point at this one's (SBCL_HOME: another SBCL's core).")
+
+(defun runs-roswell-p (command)
+  "True when COMMAND runs `ros`: as its program, or after `--` (`cl-repo run --
+ros …`)."
+  (or (roswell-program-p (first command))
+      (roswell-program-p (second (member "--" command :test #'equal)))))
+
+(defun image-environment (command env)
+  "The :ENV for a spawned image running COMMAND: ROS_OPTS unset (it describes
+this Lisp's Roswell run, not the child's), and, when COMMAND runs Roswell,
+*ROSWELL-ENVIRONMENT-VARIABLES* too; then ENV, which wins (#58)."
+  (append (mapcar (lambda (name) (cons name nil))
+                  (cons "ROS_OPTS" (and (runs-roswell-p command) *roswell-environment-variables*)))
+          env))
 
 (defun eval-arguments (forms)
   (loop for f in forms append (list "--eval" f)))
@@ -221,7 +252,8 @@ starts with SIGTTIN and SIGTTOU ignored (CALL-IGNORING-TTY-STOPS).
                       (call-ignoring-tty-stops
                        (lambda ()
                          (process-protocol:launch cmd :output log-file :error :output
-                                                      :directory directory :env env
+                                                      :directory directory
+                                                      :env (image-environment cmd env)
                                                   ;; so KILL-IMAGE reaches an image a
                                                   ;; launcher (ros.exe) runs as its child
                                                       :process-group (and (process-protocol:supports-p :process-group) t))))
