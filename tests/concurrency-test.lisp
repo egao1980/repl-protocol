@@ -48,10 +48,11 @@
 (deftest serial-connection-takes-turns
   (let ((conn (make-instance 'counting-connection)))
     (ok (not (repl-concurrent-p conn)) "a connection is serial unless its backend says otherwise")
-    (ok (= 1 (most-at-once conn 8 (lambda (i) (if (evenp i)
-                                                   (repl-eval conn (princ-to-string i))
-                                                   (repl-describe conn "x")))))
-        "one call at a time")))
+    (flet ((call (i)
+             (if (evenp i)
+                 (repl-eval conn (princ-to-string i))
+                 (repl-describe conn "x"))))
+      (ok (= 1 (most-at-once conn 8 #'call)) "one call at a time"))))
 
 (deftest concurrent-connection-runs-calls-together
   (let ((conn (make-instance 'counting-connection :concurrent t)))
