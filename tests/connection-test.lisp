@@ -50,7 +50,10 @@
                         (send (list :debug-return 1 1 nil))
                         (send (list :return (list :ok (list "" (list "7") 1)) pending-debug)))
                        ((string= op "EVAL-IN-FRAME")
-                        (send (list :return (list :ok "42") id)))
+                        (when (search "defun" (second form))
+                          ;; #26: a redefinition in the frame prints its warning, then returns the name
+                          (send (list :write-string (format nil "WARNING: redefining COMMON-LISP-USER::F in DEFUN~%"))))
+                        (send (list :return (list :ok (if (search "defun" (second form)) "F" "42")) id)))
                        ((and (string= op "APPLY") (search "(cancel)" (prin1-to-string (alexandria:flatten form))))
                         ;; #45: the restart's read is left: its request aborts back to the level,
                         ;; which the image sends again
@@ -501,6 +504,20 @@
     (let ((state (fail-request conn)))
       (ok (equal (repl-eval-in-frame conn 0 "(+ 40 2)") "42") "a plain frame eval is unchanged")
       (ok (eq (repl-debugger-state conn) state) "and the level stays"))
+    (ok (eval-result-aborted-p (repl-invoke-restart conn 0)))))
+
+(deftest frame-eval-redefinition-keeps-the-level
+  ;; #26: a defun evaluated in a frame redefines with a warning: its value
+  ;; comes back, the warning is output, and the level stays
+  (with-fake-server (conn 'debugger-test-connection)
+    (let ((state (fail-request conn))
+          (seen '()))
+      (setf (repl-event-listener conn) (lambda (kind data) (push (list kind data) seen)))
+      (ok (equal (repl-eval-in-frame conn 0 "(defun f () :new)") "F"))
+      (ok (eq (repl-debugger-state conn) state) "the level stays")
+      (ok (equal (repl-debugger-states conn) (list state)))
+      (ok (find-if (lambda (e) (and (eq (first e) :output) (search "redefining" (second e)))) seen)
+          "the warning is output"))
     (ok (eval-result-aborted-p (repl-invoke-restart conn 0)))))
 
 (deftest prompts-get-an-answer
