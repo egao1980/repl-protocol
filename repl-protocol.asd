@@ -1,5 +1,5 @@
 (defsystem "repl-protocol"
-  :version "0.10.3"
+  :version "0.10.4"
   :description "CLOS protocol for a session with a live runtime (Lisp image, Python, JavaScript, shell): eval, debugger, inspector, look-up, trace, capabilities"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -21,6 +21,7 @@
   :pathname "src"
   :components ((:file "wire")
                (:file "connection")
+               (:file "source-file")
                (:file "swank-family")
                (:file "spawn")))
 
@@ -40,7 +41,8 @@
                (:file "connection-test")
                (:file "spawn-test")
                (:file "timeout-test")
-               (:file "capabilities-test"))
+               (:file "capabilities-test")
+               (:file "location-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

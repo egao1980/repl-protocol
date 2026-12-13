@@ -39,9 +39,10 @@
 ;;;   :error (CODE EXPECT)             CODE fails with EXPECT in the message
 ;;;   :long CODE                       runs 30 s or more unless interrupted
 ;;;   :context (CONTEXT CODE EXPECT)   CODE evaluated with :CONTEXT
-;;;   :load-unit FUNCTION              (CONN DIRECTORY) → (NAME CODE EXPECT [DEFINED-NAME]):
+;;;   :load-unit FUNCTION              (CONN DIRECTORY) → (NAME CODE EXPECT [DEFINED-NAME [LINE]]):
 ;;;                                    writes a unit under DIRECTORY; after
-;;;                                    REPL-LOAD-SYSTEM NAME, CODE gives EXPECT
+;;;                                    REPL-LOAD-SYSTEM NAME, CODE gives EXPECT;
+;;;                                    DEFINED-NAME is found at LINE
 ;;;   :redefine (DEFINE REDEFINE CALL EXPECT-1 EXPECT-2)
 ;;;   :bad-code CODE                   compiles with a note or fails
 ;;;   :frame-eval (CODE EXPECT)        in frame 0 of the :error stop
@@ -203,7 +204,7 @@
                              (uiop:temporary-directory)))))
             (ensure-directories-exist directory)
             (unwind-protect
-                 (destructuring-bind (name code expect &optional defined)
+                 (destructuring-bind (name code expect &optional defined defined-line)
                      (funcall (phrase :load-unit) conn directory)
                    (ok (typep (repl-load-system conn name) 'eval-result))
                    (ok (shows expect (repl-eval conn code)))
@@ -211,7 +212,11 @@
                      (let ((found (repl-find-definitions conn defined)))
                        (ok (plusp (length found)))
                        (ok (and found (xref-entry-location (first found))
-                                (source-location-file (xref-entry-location (first found))))))))
+                                (source-location-file (xref-entry-location (first found)))))
+                       (when defined-line
+                         ;; #47: Swank and Slynk send only a position; the line comes from the file
+                         (ok (and found (eql (source-location-line (xref-entry-location (first found))) defined-line))
+                             "the definition's line")))))
               (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)))
           (settle)))
 
@@ -319,10 +324,11 @@
                                           :direction :output)
                        (write-string "(defsystem \"conformance-unit\" :components ((:file \"unit\")))" out))
                      (with-open-file (out (merge-pathnames "unit.lisp" directory) :direction :output)
-                       (write-string "(defun cl-user::conformance-unit-f () :unit-loaded)" out))
+                       (write-string (format nil ";;; conformance unit~%(defun cl-user::conformance-unit-f () :unit-loaded)~%") out))
                      (repl-eval conn (format nil "(push ~S asdf:*central-registry*)" (namestring directory)))
                      '("conformance-unit" "(cl-user::conformance-unit-f)" "UNIT-LOADED"
-                       "cl-user::conformance-unit-f"))
+                       "cl-user::conformance-unit-f"
+                       2))
         :redefine '("(defun conformance-r () :one)" "(defun conformance-r () :two)" "(conformance-r)"
                     ":ONE" ":TWO")
         :bad-code "(defun conformance-b (x) (+ x conformance-undefined-b))"

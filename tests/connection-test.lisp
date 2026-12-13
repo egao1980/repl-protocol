@@ -115,6 +115,9 @@
                        ((string= op "HANGUP")
                         ;; 0.6.0: the image goes away without a reply
                         (return))
+                       ((string= op "DEFS")
+                        ;; #47: find-definitions; the name is the wire text of the location to return
+                        (send (list :return (list :ok (list (list "(DEFUN F)" (read-wire-form (second form))))) id)))
                        ((string= op "SLOW") nil)
                        ((string= op "DELAY")
                         ;; a long evaluation: the reply comes after a few silent seconds

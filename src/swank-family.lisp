@@ -42,15 +42,17 @@
         (t (princ-to-string x))))
 
 (defun parse-location (form)
-  "SOURCE-LOCATION from (:location (:file f) (:position p) …) or (:error msg)."
+  "SOURCE-LOCATION from (:location (:file f) (:position p) …) or (:error msg).
+A file location without (:line n) gets its line from the file when this host
+can read it (FILE-POSITION-LINE), and its POSITION becomes that character offset."
   (cond ((and (consp form) (wire-symbol= (first form) "ERROR"))
          (make-instance 'source-location :error (second form)))
         ((and (consp form) (wire-symbol= (first form) "LOCATION"))
-         (let (file position line snippet)
+         (let (file from-file position line snippet)
            (dolist (part (rest form))
              (when (consp part)
                (let ((k (symbol-name-of (first part))))
-                 (cond ((equal k "FILE") (setf file (second part)))
+                 (cond ((equal k "FILE") (setf file (second part) from-file (stringp (second part))))
                        ((equal k "BUFFER") (setf file (or file (second part))))
                        ((equal k "POSITION") (setf position (and (integerp (second part))
                                                                  (max 0 (1- (second part))))))
@@ -58,6 +60,10 @@
                                                                (+ (second part) (or (third part) 0)))))
                        ((equal k "LINE") (setf line (second part)))
                        ((equal k "SNIPPET") (setf snippet (second part)))))))
+           (when (and from-file (null line) (or position snippet))
+             (multiple-value-bind (found-line char) (file-position-line file position snippet)
+               (when found-line
+                 (setf line found-line position char))))
            (make-instance 'source-location :file file :position position :line line :snippet snippet)))
         (t nil)))
 

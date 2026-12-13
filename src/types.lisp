@@ -6,8 +6,11 @@
 (defclass source-location ()
   ((file :initarg :file :initform nil :reader source-location-file)
    (position :initarg :position :initform nil :reader source-location-position
-             :documentation "0-based character offset in FILE, when known.")
-   (line :initarg :line :initform nil :reader source-location-line)
+             :documentation "0-based character offset in FILE, when known. As the image sent it
+(SBCL and CCL send octets) unless this host could read FILE.")
+   (line :initarg :line :initform nil :reader source-location-line
+         :documentation "1-based line: sent by the image, or found in FILE from POSITION and SNIPPET
+when this host can read it (Swank and Slynk send only a position).")
    (snippet :initarg :snippet :initform nil :reader source-location-snippet)
    (error :initarg :error :initform nil :reader source-location-error
           :documentation "Why the location is unknown, as reported by the image."))
