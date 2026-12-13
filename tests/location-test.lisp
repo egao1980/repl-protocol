@@ -15,7 +15,9 @@
 (defun write-octets (path string encoding)
   (with-open-file (out path :direction :output :element-type '(unsigned-byte 8)
                             :if-exists :supersede)
-    (write-sequence (flexi-streams:string-to-octets string :external-format encoding) out))
+    (write-sequence (flexi-streams:string-to-octets
+                     ;; LF as written: flexi-streams' default on Windows is CRLF
+                     string :external-format (flexi-streams:make-external-format encoding :eol-style :lf)) out))
   path)
 
 (defmacro with-location-dir ((dir) &body body)
