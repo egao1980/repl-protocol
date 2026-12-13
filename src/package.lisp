@@ -1,3 +1,5 @@
+(in-package #:cl-user)
+
 #+sbcl
 (eval-when (:compile-toplevel :load-toplevel :execute)
   ;; #20: a newer version may add exports to the loaded, locked package
