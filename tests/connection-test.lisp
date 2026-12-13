@@ -602,6 +602,7 @@
           (ok (eql port 4243))
           (kill-image process))))))
 
+#+sbcl ; base-strings are SBCL's; the fallback image is this Lisp
 (deftest port-file-prints-plainly
   ;; backends print the port file into their start form with ~S
   (let ((process-protocol:*process-backend* (or process-protocol:*process-backend*
