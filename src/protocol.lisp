@@ -154,7 +154,10 @@ stop as a DEBUGGER-STATE, or the request's result."))
 :SPECIALIZES (who-calls NAME, …). → list of XREF-ENTRY."))
 
 (defgeneric repl-find-definitions (connection name &key package)
-  (:documentation "→ list of XREF-ENTRY (definition specifier + location)."))
+  (:documentation "→ list of XREF-ENTRY (definition specifier + location).
+This and the other look-ups above (describe, arglist, xref, ...) signal
+REPL-REMOTE-DEBUGGER-ERROR when the request fails in the image; the level it
+opened there is aborted, so the debugger depth stays as it was (#48)."))
 
 ;;; Threads
 
