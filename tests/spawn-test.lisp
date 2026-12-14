@@ -29,8 +29,8 @@ launches a second Lisp that writes MARKER late (job-object descendants)."
                     (format nil "(uiop:launch-program (list ~{~S~^ ~} \"--non-interactive\" \"--eval\" ~S) :output nil :error-output nil)"
                             (%this-lisp) (%late-marker-form marker))))
       (values (list "sh" "-c"
-                    ;; IMAGE-COMMAND appends --noinform ($3): drop it, it is a runtime option
-                    "r=$1; c=$2; shift 3; \"$r\" --core \"$c\" --noinform --no-sysinit --no-userinit \"$@\"; exit $?"
+                    ;; `sh` names no Lisp: IMAGE-COMMAND adds no flags after these (#75)
+                    "r=$1; c=$2; shift 2; \"$r\" --core \"$c\" --noinform --no-sysinit --no-userinit \"$@\"; exit $?"
                     "sh" (uiop:native-namestring sb-ext:*runtime-pathname*)
                     (uiop:native-namestring sb-ext:*core-pathname*))
               '())))
@@ -127,9 +127,38 @@ launches a second Lisp that writes MARKER late (job-object descendants)."
     (ok (not (noinform-p '("sh" "-L" "ccl-bin" "run" "--"))) "CCL: none")
     (ok (not (noinform-p '("sh" "--lisp" "ecl" "run" "--"))) "ECL: none")
     (ok (noinform-p '("sh" "-L" "sbcl-bin/2.6.7" "run" "--")) "SBCL: one")
-    (ok (eq (and (noinform-p '("sh" "run" "--")) t)
-            (equal "sbcl" (repl-protocol::this-lisp-family)))
-        "no -L: as this Lisp")))
+    (ok (not (noinform-p '("sh" "run" "--")))
+        "no -L, a program that names no Lisp: none, whatever this Lisp is (#75)")))
+
+(deftest program-lisp-family-from-its-name
+  (ok (equal "sbcl" (repl-protocol::program-lisp-family "sbcl")))
+  (ok (equal "sbcl" (repl-protocol::program-lisp-family "/opt/homebrew/bin/sbcl")))
+  (ok (equal "sbcl" (repl-protocol::program-lisp-family "C:/SBCL/sbcl.exe")))
+  (ok (equal "ecl" (repl-protocol::program-lisp-family "/opt/homebrew/bin/ecl")))
+  (ok (equal "ccl" (repl-protocol::program-lisp-family "ccl")))
+  (ok (equal "ccl" (repl-protocol::program-lisp-family "/x/ccl-bin/1.14/darm64cl")))
+  (ok (equal "ccl" (repl-protocol::program-lisp-family "/x/ccl-bin/1.14/dx86cl64")))
+  (ok (equal "abcl" (repl-protocol::program-lisp-family "abcl")))
+  (ok (null (repl-protocol::program-lisp-family "my-lisp")) "unknown: NIL")
+  (ok (null (repl-protocol::program-lisp-family "ros")) "Roswell picks its Lisp itself")
+  (ok (null (repl-protocol::program-lisp-family nil))))
+
+(deftest bare-lisp-program-gets-its-own-flags
+  ;; the program itself may come back as its path on PATH: compare the rest
+  (flet ((cmd (command) (rest (repl-protocol::image-command command '("(+ 1 2)"))))
+         (noinform-count (list) (count "--noinform" list :test #'equal)))
+    (dolist (program '("ecl" "ccl" "dx86cl64" "abcl" "clisp" "my-lisp"))
+      (ok (equal (cmd (list program)) '("--eval" "(+ 1 2)")) (format nil "~A: no --noinform" program)))
+    (ok (equal (cmd '("sbcl")) '("--noinform" "--eval" "(+ 1 2)")) "sbcl: one")
+    (ok (equal (cmd '("sbcl" "--non-interactive"))
+               '("--noinform" "--non-interactive" "--eval" "(+ 1 2)"))
+        "a runtime option: right after the program, before toplevel options")
+    (ok (= 1 (noinform-count (cmd '("sbcl" "--noinform")))) "given: not twice")
+    (ok (zerop (noinform-count (cmd '("/x/cl-repo" "run" "--" "ecl")))) "cl-repo run -- ecl: none")
+    (ok (equal (cmd '("/x/cl-repo" "run" "--" "sbcl" "--non-interactive"))
+               '("run" "--" "sbcl" "--noinform" "--non-interactive" "--eval" "(+ 1 2)"))
+        "cl-repo run -- sbcl: after the inner program")
+    (ok (zerop (noinform-count (cmd '("/x/cl-repo" "run" "--" "my-lisp")))) "cl-repo run -- unknown: none")))
 
 ;;; #58: a command that names its own Lisp (`ros -L ccl-bin …`) runs that
 ;;; Lisp, also when it is *DEFAULT-IMAGE-COMMAND* and this Lisp runs under
