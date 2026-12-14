@@ -603,7 +603,34 @@
         (setf (slot-value conn 'kind) kind)
         (ok (eq (repl-capability-p conn :step) steps) kind)
         (ok (repl-capability-p conn :eval))
-        (unless steps (ok (signals (repl-step conn 0) 'repl-not-supported) "REPL-STEP refuses"))))))
+        (unless steps (ok (signals (repl-step conn 0) 'repl-not-supported) "REPL-STEP refuses"))
+        (ok (eq (and (assoc :step (repl-capability-gaps conn)) t) (not steps)) "a missing stepper is a gap")))))
+
+(deftest frame-ops-only-where-the-image-backend-has-them
+  ;; #40: Swank and Slynk lack frame operations on some Lisps (cl-stack-micro#9):
+  ;; the capability is not claimed, the gap says why, the operation refuses
+  (dolist (case '(("SBCL" ())
+                  ("ECL" (:eval-in-frame :restart-frame :return-from-frame))
+                  ("Armed Bear Common Lisp" (:eval-in-frame :restart-frame :return-from-frame))
+                  ("Clozure Common Lisp" (:restart-frame :return-from-frame))))
+    (destructuring-bind (kind missing) case
+      (with-fake-server (conn 'image-kind-test-connection)
+        (setf (slot-value conn 'kind) kind)
+        (let ((gaps (repl-capability-gaps conn)))
+          (dolist (capability '(:eval-in-frame :restart-frame :return-from-frame))
+            (let ((gone (member capability missing)))
+              (ok (eq (not (repl-capability-p conn capability)) (and gone t))
+                  (format nil "~A ~(~A~)" kind capability))
+              (ok (eq (and (stringp (cdr (assoc capability gaps))) t) (and gone t))
+                  (format nil "~A ~(~A~) has a reason" kind capability))))
+          (ok (every (lambda (gap) (not (repl-capability-p conn (car gap)))) gaps)
+              "a gap is never claimed"))
+        (when (member :eval-in-frame missing)
+          (ok (signals (repl-eval-in-frame conn 0 "1") 'repl-not-supported) "REPL-EVAL-IN-FRAME refuses"))
+        (when (member :restart-frame missing)
+          (ok (signals (repl-restart-frame conn 0) 'repl-not-supported) "REPL-RESTART-FRAME refuses"))
+        (when (member :return-from-frame missing)
+          (ok (signals (repl-return-from-frame conn 0 "1") 'repl-not-supported) "REPL-RETURN-FROM-FRAME refuses"))))))
 
 (deftest open-channel-without-mrepl-names-the-protocol-function
   ;; #23: Swank has no CREATE-MREPL; the refusal names REPL-OPEN-CHANNEL, which

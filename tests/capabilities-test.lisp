@@ -28,6 +28,7 @@
 (deftest defaults-refuse
   (let ((conn (make-instance 'bare-connection)))
     (ok (null (repl-capabilities conn)))
+    (ok (null (repl-capability-gaps conn)) "#40: no gaps by default")
     (ok (not (repl-capability-p conn :eval)))
     (ok (signals (repl-eval conn "1") 'repl-not-supported))
     (ok (signals (repl-eval conn "1" :context "x" :timeout 1) 'repl-not-supported))
