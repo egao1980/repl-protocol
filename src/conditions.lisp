@@ -22,6 +22,16 @@
   (:report (lambda (c s)
              (format s "The session aborted the request~@[: ~A~]" (repl-remote-error-reason c)))))
 
+(define-condition repl-remote-debugger-error (repl-remote-error)
+  ((state :initarg :state :initform nil :reader repl-remote-debugger-error-state
+          :documentation "The DEBUGGER-STATE of the level the request opened (already aborted)."))
+  (:report (lambda (c s)
+             (format s "The request failed in the image~@[: ~A~]" (repl-remote-error-reason c))))
+  (:documentation "A request that only reads the image (a look-up: describe, arglist,
+find-definitions, xref, ...) entered the image's debugger. The backend aborted
+that level, so the debugger depth is as before the call (#48). REASON is the
+image's condition text, STATE the level it opened."))
+
 (define-condition repl-protocol-error (repl-error)
   ((message :initarg :message :reader repl-protocol-error-message))
   (:report (lambda (c s)

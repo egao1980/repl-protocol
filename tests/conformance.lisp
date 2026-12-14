@@ -786,6 +786,21 @@ frame 0, else (no :EVAL-IN-FRAME, #40) in OUTER's thread."
     (ok (plusp (length (repl-list-threads conn)))))
 
   (abort-debugger conn)
+  (testing "a look-up that fails in the image signals and keeps the debugger depth (#48)"
+    (let ((outer (repl-eval conn "(error \"conformance outer 48\")")))
+      (ok (typep outer 'debugger-state))
+      (let ((depth (length (repl-debugger-states conn))))
+        (ok (signals (repl-describe conn "conformance-no-such-package-48::x") 'repl-remote-error)
+            "describe of a symbol in no package")
+        (ok (= depth (length (repl-debugger-states conn))) "the depth is unchanged")
+        (ok (eq outer (repl-debugger-state conn)) "the outer level is still the innermost")
+        ;; #48: Slynk on ECL fails on a function defined by eval; elsewhere a list
+        (repl-eval conn "(defun cl-user::conformance-evaled-48 () 1)" :thread t)
+        (let ((r (handler-case (repl-find-definitions conn "conformance-evaled-48")
+                   (repl-remote-debugger-error () :signalled))))
+          (ok (or (listp r) (eq r :signalled)) "find-definitions: a list or the condition"))
+        (ok (= depth (length (repl-debugger-states conn))) "still unchanged"))))
+  (abort-debugger conn)
   (testing "compile-file loads the result"
     (let ((file (uiop:with-temporary-file (:pathname p :type "lisp" :keep t)
                   (with-open-file (out p :direction :output :if-exists :supersede)

@@ -294,7 +294,7 @@ returned from a frame, #25) gives what the interrupted request returns next."
                             (bt2:with-lock-held ((wire-lock conn)) (incf (wire-next-id conn))))))))
 
 (defmethod repl-connection-info ((conn swank-family-connection))
-  (let* ((plist (wire-call conn (rpc conn :connection-info)))
+  (let* ((plist (lookup-call conn (rpc conn :connection-info)))
          (impl (wire-plist-get plist "LISP-IMPLEMENTATION")))
     (make-instance 'connection-info
                    :pid (wire-plist-get plist "PID")
@@ -427,12 +427,11 @@ Slynk), printing each value with PRIN1. → list of printed values (#70)."
         (format nil "~{~A~^~%~}" r)
         r)))
 
-(defun resume-debugger (conn form &key package)
-  "Send FORM in the innermost debugger's thread (it resumes the thread: a restart
-or a stepper command), then collect what the request that entered the
-debugger returns next: a result, or a new DEBUGGER-STATE."
-  (let* ((state (debugger-thread conn))
-         (serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn)))
+(defun resume-debugger (conn form &key package (state (debugger-thread conn)))
+  "Send FORM in debugger STATE's thread (default the innermost; it resumes the
+thread: a restart or a stepper command), then collect what the request that
+entered the debugger returns next: a result, or a new DEBUGGER-STATE."
+  (let* ((serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn)))
          ;; FORM's own reply is only watched for: its abort is how a re-sent
          ;; level tells that FORM returned to it (#45)
          (id (bt2:with-lock-held ((wire-lock conn))
@@ -516,18 +515,45 @@ with the values of the form strings ARGUMENTS, read in the request package."
 
 ;;; Introspection
 
+(defun abort-request-level (conn state)
+  "Abort debugger STATE, a level a look-up request opened, with its first ABORT
+restart (else its last), and wait for the level to close. Never signals."
+  (let* ((restarts (debugger-state-restarts state))
+         (abort (or (find "ABORT" restarts
+                          :key (lambda (r) (string-left-trim "*" (restart-info-name r)))
+                          :test #'string-equal)
+                    (car (last restarts)))))
+    (when abort
+      (handler-case
+          (let ((*repl-timeout* (min 10 (or *repl-timeout* 10))))
+            (resume-debugger conn (rpc conn :invoke-restart (debugger-state-level state) (restart-info-index abort))
+                             :state state))
+        (repl-error () nil))
+      (level-closed-p conn state))))
+
+(defun lookup-call (conn form &key package (timeout *repl-timeout*))
+  "WIRE-CALL for a request that only reads the image (#48): a debugger level it
+opens is aborted, then REPL-REMOTE-DEBUGGER-ERROR is signalled, so the
+caller's debugger depth is as before."
+  (multiple-value-bind (status value) (wire-rex conn form :package package :timeout timeout)
+    (ecase status
+      (:ok value)
+      (:abort (error 'repl-remote-error :reason value))
+      (:debug (abort-request-level conn value)
+              (error 'repl-remote-debugger-error :reason (debugger-state-condition value) :state value)))))
+
 (defmethod repl-describe ((conn swank-family-connection) name &key package)
-  (wire-call conn (rpc conn :describe-symbol name) :package package))
+  (lookup-call conn (rpc conn :describe-symbol name) :package package))
 
 (defmethod repl-documentation ((conn swank-family-connection) name &key package)
-  (wire-call conn (rpc conn :documentation-symbol name) :package package))
+  (lookup-call conn (rpc conn :documentation-symbol name) :package package))
 
 (defmethod repl-arglist ((conn swank-family-connection) name &key package)
-  (wire-call conn (rpc conn :operator-arglist name (or package "COMMON-LISP-USER")) :package package))
+  (lookup-call conn (rpc conn :operator-arglist name (or package "COMMON-LISP-USER")) :package package))
 
 (defmethod repl-apropos ((conn swank-family-connection) pattern &key package external-only)
   ;; Swank: a printed name; Slynk: (name package external-p)
-  (loop for entry in (wire-call conn (rpc conn :apropos pattern (and external-only t) nil package))
+  (loop for entry in (lookup-call conn (rpc conn :apropos pattern (and external-only t) nil package))
         for designator = (wire-plist-get entry "DESIGNATOR")
         collect (if (consp designator)
                     (destructuring-bind (name symbol-package &optional external) designator
@@ -536,31 +562,31 @@ with the values of the form strings ARGUMENTS, read in the request package."
 
 (defmethod repl-completions ((conn swank-family-connection) prefix &key package)
   ;; Swank: ((name classification …) …); Slynk: ((name …) common-prefix).
-  (let ((v (wire-call conn (rpc conn :completions prefix (or package "COMMON-LISP-USER")))))
+  (let ((v (lookup-call conn (rpc conn :completions prefix (or package "COMMON-LISP-USER")))))
     (if (and (consp v) (= (length v) 2) (listp (first v)) (stringp (second v)))
         (first v)
         (loop for e in v collect (if (consp e) (first e) e)))))
 
 (defmethod repl-macroexpand ((conn swank-family-connection) string &key package all)
-  (wire-call conn (rpc conn (if all :macroexpand-all :macroexpand-1) string) :package package))
+  (lookup-call conn (rpc conn (if all :macroexpand-all :macroexpand-1) string) :package package))
 
 (defmethod repl-xref ((conn swank-family-connection) type name &key package)
-  (parse-xrefs (wire-call conn (rpc conn :xref type name) :package package)))
+  (parse-xrefs (lookup-call conn (rpc conn :xref type name) :package package)))
 
 (defmethod repl-find-definitions ((conn swank-family-connection) name &key package)
-  (parse-xrefs (wire-call conn (rpc conn :find-definitions name) :package package)))
+  (parse-xrefs (lookup-call conn (rpc conn :find-definitions name) :package package)))
 
 ;;; Threads
 
 (defmethod repl-list-threads ((conn swank-family-connection))
-  (let ((table (wire-call conn (rpc conn :list-threads))))
+  (let ((table (lookup-call conn (rpc conn :list-threads))))
     (loop for row in (rest table)
           for i from 0
           collect (make-instance 'thread-info :index i :id (first row)
                                               :name (second row) :status (third row)))))
 
 (defmethod repl-kill-thread ((conn swank-family-connection) index)
-  (wire-call conn (rpc conn :kill-thread index)))
+  (lookup-call conn (rpc conn :kill-thread index)))
 
 ;;; Channels (Slynk mrepl)
 

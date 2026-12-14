@@ -395,6 +395,8 @@
     (:invoke-restart (wsym "T" "RESTART"))
     (:eval-in-frame (wsym "T" "EVAL-IN-FRAME"))
     ((:restart-frame :return-from-frame) (wsym "T" "RESTART-FRAME"))
+    ;; #48: a look-up that fails in the image and opens a level
+    (:describe-symbol (wsym "T" "FAIL"))
     (t (error 'repl-protocol-error :message (format nil "no RPC for ~S" operation)))))
 
 (defun fail-request (conn)
@@ -480,6 +482,20 @@
       (ok (eq r state) "back at the same level")
       (ok (equal (repl-debugger-states conn) (list state))))
     (repl-invoke-restart conn 0)))
+
+(deftest look-up-in-the-debugger-signals
+  ;; #48: a look-up that enters the image's debugger signals, with the level's
+  ;; state, and aborts that level: the debugger depth is as before
+  (with-fake-server (conn 'debugger-test-connection)
+    (let ((c (handler-case (progn (repl-describe conn "x") nil)
+               (repl-remote-debugger-error (e) e))))
+      (ok (typep c 'repl-remote-debugger-error))
+      (ok (typep c 'repl-remote-error) "a REPL-REMOTE-ERROR")
+      (ok (and c (equal (repl-remote-error-reason c) "boom")) "the condition text is the reason")
+      (ok (and c (typep (repl-remote-debugger-error-state c) 'debugger-state)) "the level's state")
+      (ok (and c (search "boom" (princ-to-string c)))))
+    (ok (null (repl-debugger-states conn)) "the level it opened is gone")
+    (ok (equal (wire-call conn (list (wsym "T" "ECHO") "after") :timeout 5) "after") "the connection still works")))
 
 (deftest pending-debugger-levels
   ;; #27: every pending level, innermost first
