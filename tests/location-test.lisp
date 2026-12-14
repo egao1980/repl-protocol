@@ -68,7 +68,18 @@
       "(:location (:file ~S) (:position 10000))" nil 9999)
      ;; a buffer is no file, even when its name is a path
      ((text "(defun f () 1)") :utf-8
-      "(:location (:buffer ~S) (:position 1))" nil 0))
+      "(:location (:buffer ~S) (:position 1))" nil 0)
+     ;; #40: ABCL names the definition, the way SLIME searches for it
+     ((text ";; one" "(defun f () 1)" "" "(defun g () 2)") :utf-8
+      "(:location (:file ~S) (:function-name \"G\") (:align t))" 4 23)
+     ((text ";; (defun g)" "(defgeneric g (x))" "  (defmethod g ((x t)) x)") :utf-8
+      "(:location (:file ~S) (:function-name \"g\"))" 2 13)
+     ;; the file names the package; ABCL sends the bare name
+     ((text ";;; unit" "(defun cl-user::conformance-unit-f () :unit-loaded)") :utf-8
+      "(:location (:file ~S) (:function-name \"CONFORMANCE-UNIT-F\") (:align t))" 2 9)
+     ;; a name the file does not define: no line
+     ((text "(defun f () 1)") :utf-8
+      "(:location (:file ~S) (:function-name \"G\"))" nil nil))
   (with-location-dir (dir)
     (let ((path (write-octets (merge-pathnames "unit.lisp" dir) content encoding)))
       (with-fake-server (conn 'location-test-connection)

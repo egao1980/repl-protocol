@@ -237,7 +237,8 @@
    #:repl-debugger-states
    #:repl-concurrent-p
    #:with-repl-turn
-   #:current-lisp-command))
+   #:current-lisp-command
+   #:repl-capability-gaps))
 
 #+sbcl
 (eval-when (:compile-toplevel :load-toplevel :execute)

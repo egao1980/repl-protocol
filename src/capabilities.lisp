@@ -84,6 +84,13 @@ Reported per connection: two sessions of one backend can differ (bash against
 plain sh).")
   (:method ((connection repl-connection)) '()))
 
+(defgeneric repl-capability-gaps (connection)
+  (:documentation "Capabilities CONNECTION's kind of runtime has elsewhere that this one
+lacks: an alist (CAPABILITY . REASON). None of them is in REPL-CAPABILITIES;
+REASON says why, for a caller that hides the operation or a test that skips
+it (#40).")
+  (:method ((connection repl-connection)) '()))
+
 (defun repl-capability-p (connection capability)
   "True when CONNECTION reports CAPABILITY in REPL-CAPABILITIES."
   (and (member capability (repl-capabilities connection)) t))

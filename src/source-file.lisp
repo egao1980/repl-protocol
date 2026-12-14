@@ -149,3 +149,42 @@ read or nothing there matches."
                                  as-octet as-char)))))
         (when octet
           (values (octet-line file octet) (octet-to-char-index file octet)))))))
+
+;;; #40: ABCL locates a definition by name, (:function-name "F"); SLIME then
+;;; searches the file for a line that opens with "(def… F".
+
+(defun definition-name-start (text start end)
+  "Where the name starts on the line TEXT[START,END) when that line opens with
+(def…, blanks and any open parens; past a package prefix (pkg: or pkg::).
+Else NIL."
+  (when (and (< (+ start 4) end) (string-equal "(def" text :start2 start :end2 (+ start 4)))
+    (let* ((operator-end (position-if (lambda (c) (member c '(#\Space #\Tab))) text :start start :end end))
+           (at (and operator-end
+                    (position-if-not (lambda (c) (member c '(#\Space #\Tab #\())) text :start operator-end :end end)))
+           (token-end (and at (or (position-if (lambda (c) (member c '(#\Space #\Tab #\( #\) #\Return)))
+                                               text :start at :end end)
+                                  end)))
+           (colon (and at (position #\: text :start at :end token-end :from-end t))))
+      (if colon (1+ colon) at))))
+
+(defun file-definition-line (namestring name)
+  "Line and character position of the first line of file NAMESTRING that
+defines NAME (any case), the way SLIME finds a :FUNCTION-NAME location:
+(values line char-position), or NIL."
+  (let* ((file (read-source-file namestring))
+         (text (and file (handler-case (babel:octets-to-string (source-file-octets file)
+                                                               :encoding (source-file-encoding file)
+                                                               :errorp nil)
+                           (error () nil))))
+         (n (length name)))
+    (when (and text (plusp n))
+      (loop for start = 0 then (1+ end)
+            for end = (or (position #\Newline text :start start) (length text))
+            for line from 1
+            do (let ((at (definition-name-start text start end)))
+                 (when (and at (<= (+ at n) end)
+                            (string-equal name text :start2 at :end2 (+ at n))
+                            (or (= (+ at n) end)
+                                (member (char text (+ at n)) '(#\Space #\Tab #\( #\) #\Return))))
+                   (return (values line start))))
+            while (< end (length text))))))

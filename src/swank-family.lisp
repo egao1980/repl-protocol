@@ -49,11 +49,12 @@
 (defun parse-location (form)
   "SOURCE-LOCATION from (:location (:file f) (:position p) …) or (:error msg).
 A file location without (:line n) gets its line from the file when this host
-can read it (FILE-POSITION-LINE), and its POSITION becomes that character offset."
+can read it (FILE-POSITION-LINE; for ABCL's (:function-name n), FILE-DEFINITION-LINE,
+#40), and its POSITION becomes that character offset."
   (cond ((and (consp form) (wire-symbol= (first form) "ERROR"))
          (make-instance 'source-location :error (second form)))
         ((and (consp form) (wire-symbol= (first form) "LOCATION"))
-         (let (file from-file position line snippet)
+         (let (file from-file position line snippet function-name)
            (dolist (part (rest form))
              (when (consp part)
                (let ((k (symbol-name-of (first part))))
@@ -64,9 +65,12 @@ can read it (FILE-POSITION-LINE), and its POSITION becomes that character offset
                        ((equal k "OFFSET") (setf position (and (integerp (second part))
                                                                (+ (second part) (or (third part) 0)))))
                        ((equal k "LINE") (setf line (second part)))
-                       ((equal k "SNIPPET") (setf snippet (second part)))))))
-           (when (and from-file (null line) (or position snippet))
-             (multiple-value-bind (found-line char) (file-position-line file position snippet)
+                       ((equal k "SNIPPET") (setf snippet (second part)))
+                       ((equal k "FUNCTION-NAME") (setf function-name (and (stringp (second part)) (second part))))))))
+           (when (and from-file (null line))
+             (multiple-value-bind (found-line char)
+                 (cond ((or position snippet) (file-position-line file position snippet))
+                       (function-name (file-definition-line file function-name)))
                (when found-line
                  (setf line found-line position char))))
            (make-instance 'source-location :file file :position position :line line :snippet snippet)))
@@ -413,6 +417,7 @@ Slynk), printing each value with PRIN1. → list of printed values (#70)."
                                             vals))))))
 
 (defmethod repl-eval-in-frame ((conn swank-family-connection) frame string &key package)
+  (require-capability conn :eval-in-frame 'repl-eval-in-frame)
   ;; #68, #70: Swank's PPRINT-EVAL-STRING-IN-FRAME and Slynk's
   ;; EVAL-STRING-IN-FRAME print differently (newlines, #x… radix echo, ", "):
   ;; both now print each value with PRIN1, one per line
@@ -478,9 +483,11 @@ with the values of the form strings ARGUMENTS, read in the request package."
   (resume-debugger conn (rpc conn (ecase mode (:into :step-into) (:next :step-next) (:out :step-out)) frame)))
 
 (defmethod repl-return-from-frame ((conn swank-family-connection) frame string)
+  (require-capability conn :return-from-frame 'repl-return-from-frame)
   (in-debugger conn (rpc conn :return-from-frame frame string) :follow t))
 
 (defmethod repl-restart-frame ((conn swank-family-connection) frame)
+  (require-capability conn :restart-frame 'repl-restart-frame)
   (in-debugger conn (rpc conn :restart-frame frame) :follow t))
 
 ;;; Inspector
@@ -746,6 +753,25 @@ it: ask for the mode until it is no longer :DROP. A backend without the
 the others STEP is the image's own terminal stepper: it waits on a terminal
 nobody answers (#53).")
 
+(defparameter *image-frame-gaps*
+  '(("ECL"
+     (:eval-in-frame . "ECL's Swank / Slynk backend evaluates with SI:EVAL-WITH-ENV in the frame's environment, which dies with a segmentation violation (ECL 26.5.5); REPL-EVAL with the debugger's :THREAD sees its dynamic bindings")
+     (:restart-frame . "ECL's Swank / Slynk backend has no RESTART-FRAME")
+     (:return-from-frame . "ECL's Swank / Slynk backend has no RETURN-FROM-FRAME"))
+    ("Armed Bear Common Lisp"
+     (:eval-in-frame . "ABCL's Swank / Slynk backend has no EVAL-IN-FRAME; REPL-EVAL with the debugger's :THREAD sees its dynamic bindings")
+     (:restart-frame . "ABCL's Swank / Slynk backend has no RESTART-FRAME")
+     (:return-from-frame . "ABCL's Swank / Slynk backend has no RETURN-FROM-FRAME"))
+    ("Clozure Common Lisp"
+     (:restart-frame . "CCL's APPLY-IN-FRAME, which RESTART-FRAME needs, is not implemented on ARM64 and has bitrotted on x86-64")
+     (:return-from-frame . "CCL's APPLY-IN-FRAME, which RETURN-FROM-FRAME needs, is not implemented on ARM64 and has bitrotted on x86-64")))
+  "Frame operations an image's Swank / Slynk backend lacks or breaks, by
+implementation type: (TYPE (CAPABILITY . REASON) …). Third-party gaps
+(cl-stack-micro#9, #40): the capability is not claimed, the operation refuses.")
+
+(defparameter *no-stepper-reason*
+  "Swank and Slynk step only in SBCL; elsewhere STEP is the image's own terminal stepper, which waits on a terminal nobody answers (#53)")
+
 (defun image-implementation (conn)
   "The image's implementation type (\"SBCL\", \"ECL\" …), asked once; NIL when
 the image cannot say (closed, no server)."
@@ -757,14 +783,19 @@ the image cannot say (closed, no server)."
                      (repl-error () nil))))
         known)))
 
+(defmethod repl-capability-gaps ((conn swank-family-connection))
+  (let ((implementation (image-implementation conn)))
+    (append (unless (member implementation *stepping-implementations* :test #'equalp)
+              (list (cons :step *no-stepper-reason*)))
+            (cdr (assoc implementation *image-frame-gaps* :test #'equalp)))))
+
 (defmethod repl-capabilities ((conn swank-family-connection))
   (let ((caps (if (handler-case (rpc-symbol conn :create-mrepl)
                     (repl-protocol-error () nil))
                   (append *swank-family-capabilities* '(:channels))
-                  *swank-family-capabilities*)))
-    (if (member (image-implementation conn) *stepping-implementations* :test #'equalp)
-        caps
-        (remove :step caps))))
+                  *swank-family-capabilities*))
+        (gaps (repl-capability-gaps conn)))
+    (remove-if (lambda (capability) (assoc capability gaps)) caps)))
 
 ;;; :CONTEXT is the package
 
