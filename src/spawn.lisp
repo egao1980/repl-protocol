@@ -53,14 +53,44 @@ from a parent)."
          (equal (lisp-family impl) (this-lisp-family))
          impl)))
 
+(defparameter *lisp-program-families*
+  '(("sbcl" . "sbcl") ("ecl" . "ecl") ("abcl" . "abcl") ("clisp" . "clisp")
+    ("ccl" . "ccl") ("ccl64" . "ccl") ("armcl" . "ccl") ("darm64cl" . "ccl")
+    ("dx86cl" . "ccl") ("dx86cl64" . "ccl") ("lx86cl" . "ccl") ("lx86cl64" . "ccl")
+    ("wx86cl" . "ccl") ("wx86cl64" . "ccl")
+    ("alisp" . "allegro") ("mlisp" . "allegro"))
+  "Program names (no directory or type) of Lisps and their families as Roswell
+names them (LISP-FAMILY): PROGRAM-LISP-FAMILY's table.")
+
+(defun program-lisp-family (program)
+  "Family of the Lisp PROGRAM (a name or path) is, from its name (\"/x/dx86cl64\"
+-> \"ccl\"), or NIL: a program that names no Lisp (`ros`, a wrapper script)."
+  (and (stringp program)
+       (let ((name (pathname-name (uiop:parse-native-namestring program))))
+         (and name (cdr (assoc name *lisp-program-families* :test #'string-equal))))))
+
+(defun cl-repo-program-p (program)
+  "True when PROGRAM (a name or path) is the cl-repo CLI."
+  (and (stringp program)
+       (string-equal (pathname-name (uiop:parse-native-namestring program)) "cl-repo")))
+
+(defun command-lisp-program (command)
+  "The tail of COMMAND that starts at the program it runs: COMMAND, or for
+`cl-repo run -- <program> ...` the part after `--`."
+  (if (cl-repo-program-p (first command))
+      (rest (member "--" command :test #'equal))
+      command))
+
 (defun command-lisp-family (command)
-  "Family of the Lisp COMMAND runs: the `-L`/`--lisp` argument when given,
-else this Lisp's (the default command spawns the same Lisp)."
+  "Family of the Lisp COMMAND runs: the `-L`/`--lisp` argument when given, else
+the family its program names (PROGRAM-LISP-FAMILY, after `cl-repo run --`),
+else NIL (`ros` with no -L, an unknown program): never this Lisp's, which
+says nothing about the program (#75)."
   (let ((tail (or (member "-L" command :test #'equal)
                   (member "--lisp" command :test #'equal))))
     (if (and tail (second tail))
         (lisp-family (second tail))
-        (this-lisp-family))))
+        (program-lisp-family (first (command-lisp-program command))))))
 
 (defun names-lisp-p (command)
   "True when COMMAND picks its Lisp itself (a `-L` / `--lisp` argument)."
@@ -127,6 +157,20 @@ kept after them. NIL when this image finds none of NAMES."
               ;; SBCL namestrings are base-strings: plain syntax for any Lisp (#54)
               (mapcar #'wire-form-string dirs)))))
 
+(defun with-runtime-options (command)
+  "COMMAND with SBCL's --noinform when the Lisp it runs is SBCL
+(COMMAND-LISP-FAMILY) and has none yet. A `-L`/`--lisp` command gets it at the
+end (Roswell passes it after its own options); a bare SBCL program right after
+the program, since runtime options come before toplevel ones. Any other or
+unknown Lisp: unchanged (CCL and ECL reject it; SBCL without it only prints
+its banner to the log)."
+  (cond ((or (not (equal (command-lisp-family command) "sbcl"))
+             (member "--noinform" command :test #'equal))
+         command)
+        ((names-lisp-p command) (append command (list "--noinform")))
+        (t (let ((after (rest (command-lisp-program command))))
+             (append (ldiff command after) (list "--noinform") after)))))
+
 (defun image-command (command forms)
   "Argument list for COMMAND running FORMS. When COMMAND is the default (Roswell),
 it runs this same Lisp (WITH-ROSWELL-IMPL); when Roswell is not on PATH, the
@@ -137,13 +181,7 @@ image is this Lisp's own runtime instead."
            (command (if (and found default) (with-roswell-impl command) command)))
       (if prefix
           (append prefix (eval-arguments forms))
-          (append (cons program (rest command))
-                  ;; SBCL only (CCL and ECL reject it); once given (a `cl-repo
-                  ;; run -- <this Lisp>` prefix), a second --noinform after the
-                  ;; toplevel options is fatal
-                  (when (and (equal (command-lisp-family command) "sbcl")
-                             (not (member "--noinform" command :test #'equal)))
-                    (list "--noinform"))
+          (append (with-runtime-options (cons program (rest command)))
                   (eval-arguments forms))))))
 
 (defparameter *cl-repo-program* "cl-repo"
