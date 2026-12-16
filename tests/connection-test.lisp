@@ -297,25 +297,34 @@
                  :timeout 60)))
       (ok (= port 4243)))))
 
-#+(and sbcl unix)
 (deftest spawned-image-ignores-tty-job-control-stops
   ;; lisp-mcp#37: the image runs in a background process group on the host's
   ;; terminal; a tty read or a tcsetattr there (SIGTTIN / SIGTTOU) stopped the
   ;; whole group (state T). The image starts with both ignored: a child it
-  ;; runs inherits that (perl reports IGNORE).
-  (let ((repl-protocol:*default-image-command* '("no-such-ros-5a1c" "run" "--"))
-        (process-protocol:*process-backend* (or process-protocol:*process-backend*
-                                                (process-backend-uiop:use-uiop-process-backend))))
-    (let ((port (repl-protocol:spawn-image
-                 (lambda (port-file)
-                   (list (format nil "(let ((s (with-output-to-string (o) (sb-ext:run-program \"/usr/bin/env\" (list \"perl\" \"-e\" \"print $SIG{TTOU}, $SIG{TTIN}\") :output o)))) (with-open-file (f ~S :direction :output :if-exists :supersede) (write (if (search \"IGNOREIGNORE\" s) 4244 1) :stream f)))" port-file)
-                         "(sleep 1)" "(uiop:quit 0)"))
-                 :timeout 60)))
-      (ok (= port 4244) "the image ignores SIGTTOU and SIGTTIN"))
-    (ok (not (search "IGNORE" (with-output-to-string (o)
-                                (sb-ext:run-program "/usr/bin/env" (list "perl" "-e" "print $SIG{TTOU}")
-                                                    :output o))))
-        "the spawning process does not keep them ignored")))
+  ;; runs inherits that (perl reports IGNORE). #77: through process-protocol
+  ;; SET-SIGNAL, so on every Lisp with signal handlers.
+  (cond
+    ((/= 2 (length (repl-protocol::tty-stop-signals)))
+     (skip "no SIGTTIN / SIGTTOU handlers in this Lisp (process-protocol)"))
+    ((null (repl-protocol::current-lisp-command))
+     (skip "this Lisp cannot start itself again"))
+    (t
+     (let ((repl-protocol:*default-image-command* '("no-such-ros-5a1c" "run" "--"))
+           (process-protocol:*process-backend* (or process-protocol:*process-backend*
+                                                   (process-backend-uiop:use-uiop-process-backend)))
+           (before (mapcar #'process-protocol:get-signal '(:ttin :ttou))))
+       (let ((port (repl-protocol:spawn-image
+                    (lambda (port-file)
+                      (list "(require :asdf)"
+                            (format nil "(let ((s (uiop:run-program (list \"/usr/bin/env\" \"perl\" \"-e\" \"print $SIG{TTOU}, $SIG{TTIN}\") :output :string))) (with-open-file (f ~S :direction :output :if-exists :supersede) (write (if (search \"IGNOREIGNORE\" s) 4244 1) :stream f)))" port-file)
+                            "(sleep 1)" "(uiop:quit 0)"))
+                    :timeout 60)))
+         (ok (= port 4244) "the image ignores SIGTTOU and SIGTTIN"))
+       (ok (equal before (mapcar #'process-protocol:get-signal '(:ttin :ttou)))
+           "the previous handlers are restored")
+       (ok (not (search "IGNORE" (nth-value 1 (process-protocol:run '("/usr/bin/env" "perl" "-e" "print $SIG{TTOU}")
+                                                                    :output :string))))
+           "the spawning process does not keep them ignored")))))
 
 #+sbcl
 (deftest startup-error-fails-fast

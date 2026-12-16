@@ -252,23 +252,32 @@ own debugger hooks)."
 (defvar *tty-stop-lock* (bt:make-lock "repl-protocol tty stops")
   "Serializes CALL-IGNORING-TTY-STOPS: the signal dispositions are process-wide.")
 
+(defun tty-stop-signals ()
+  "The job-control stop signals (:TTIN :TTOU) this Lisp can set handlers for:
+PROCESS-PROTOCOL:SIGNALS-SUPPORTED-P and named by VALID-SIGNALS. NIL elsewhere
+(Windows, a Lisp without signal handlers)."
+  (and (process-protocol:signals-supported-p)
+       (let ((valid (process-protocol:valid-signals)))
+         (remove-if-not (lambda (s) (member s valid)) '(:ttin :ttou)))))
+
 (defun call-ignoring-tty-stops (thunk)
   "0.2.10 (lisp-mcp#37): call THUNK (which launches a process) with SIGTTIN and
-SIGTTOU ignored, then restore their default action. A child inherits ignored
+SIGTTOU ignored, then restore their previous handlers. A child inherits ignored
 dispositions across exec, so a spawned image, which runs in a background
 process group on the host's terminal, gets EIO from a tty read and writes or
 sets the terminal modes instead of being stopped with its whole group (state
-T: the image and the launcher hung until killed). SBCL on Unix; elsewhere
-THUNK is just called."
-  #+(and sbcl unix)
-  (bt:with-lock-held (*tty-stop-lock*)
-    (sb-sys:enable-interrupt sb-unix:sigttin :ignore)
-    (sb-sys:enable-interrupt sb-unix:sigttou :ignore)
-    (unwind-protect (funcall thunk)
-      (sb-sys:enable-interrupt sb-unix:sigttin :default)
-      (sb-sys:enable-interrupt sb-unix:sigttou :default)))
-  #-(and sbcl unix)
-  (funcall thunk))
+T: the image and the launcher hung until killed). Through process-protocol
+SET-SIGNAL (#77): every Lisp with signal handlers; elsewhere (TTY-STOP-SIGNALS
+is NIL) THUNK is just called."
+  (let ((signals (tty-stop-signals)))
+    (if (null signals)
+        (funcall thunk)
+        (bt:with-lock-held (*tty-stop-lock*)
+          (let ((previous (mapcar #'process-protocol:get-signal signals)))
+            (unwind-protect
+                 (progn (dolist (s signals) (process-protocol:set-signal s :ignore))
+                   (funcall thunk))
+              (mapc #'process-protocol:set-signal signals previous)))))))
 
 (defun plain-string (string)
   "STRING as a string of CHARACTER. SBCL namestrings are base-strings, which
