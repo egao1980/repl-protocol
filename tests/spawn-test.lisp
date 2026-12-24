@@ -109,6 +109,9 @@ launches a second Lisp that writes MARKER late (job-object descendants)."
   (ok (equal "ccl" (repl-protocol::lisp-family "ccl-bin/1.14")))
   (ok (equal "ecl" (repl-protocol::lisp-family "ecl/26.5.5")))
   (ok (equal "abcl" (repl-protocol::lisp-family "abcl-bin")))
+  (ok (equal "miser" (repl-protocol::lisp-family "miser/fork-1b01b16-ffi")))
+  (ok (stringp (repl-protocol::this-lisp-family))
+      "this Lisp has a Roswell family: an unknown host cannot name its own image (#81)")
   (let* ((family (repl-protocol::this-lisp-family))
          (impl (format nil "~A-bin/1.0" family))
          (opts (format nil "((\"verbose\"\"0\")(\"impl\"\"~A\")(\"lisp\"\"~A\"))" impl impl)))
@@ -243,10 +246,10 @@ image is Clozure CL."
   ;; #64: callers that start a child of this Lisp use it by its exported name
   (ok (eq :external (nth-value 1 (find-symbol "CURRENT-LISP-COMMAND" '#:repl-protocol))))
   (let ((command (repl-protocol:current-lisp-command)))
-    #+(or sbcl ccl ecl) (ok (and (consp command) (every #'stringp command)) "argv of this Lisp")
+    #+(or sbcl ccl ecl miser) (ok (and (consp command) (every #'stringp command)) "argv of this Lisp")
     #+sbcl (ok (equal (first command) (uiop:native-namestring sb-ext:*runtime-pathname*)))
     #+sbcl (ok (member "--no-userinit" command :test #'equal) "without init files")
-    #-(or sbcl ccl ecl) (ok (null command) "NIL where this Lisp cannot start itself")))
+    #-(or sbcl ccl ecl miser) (ok (null command) "NIL where this Lisp cannot start itself")))
 
 ;;; #51: a startup failure prints its backtrace to the log, so a failure seen
 ;;; once ("NIL is not a pathname") says where it came from.

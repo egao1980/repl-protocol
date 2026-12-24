@@ -13,7 +13,8 @@ image is the same Lisp as this one.")
 
 (defun current-lisp-command ()
   "Command that starts this Lisp again without init files (SBCL: its runtime
-and core; CCL: its kernel and heap image; ECL: its binary). NIL when the
+and core; CCL: its kernel and heap image; ECL: its binary; Miser: its
+executable, which reads no init file outside its REPL). NIL when the
 implementation is not supported (ABCL). The child gets no Quicklisp: servers
 load with ASDF (see SYSTEM-REGISTRY-FORM)."
   #+sbcl
@@ -26,7 +27,9 @@ load with ASDF (see SYSTEM-REGISTRY-FORM)."
         "--no-init" "--quiet")
   #+ecl
   (list (si:argv 0) "--norc")
-  #-(or sbcl ccl ecl) nil)
+  #+miser
+  (list (uiop:native-namestring (miser-sys:executable-pathname)))
+  #-(or sbcl ccl ecl miser) nil)
 
 (defun lisp-family (name)
   "Implementation family of a Roswell impl NAME (\"ccl-bin/1.14\" → \"ccl\")."
@@ -37,8 +40,8 @@ load with ASDF (see SYSTEM-REGISTRY-FORM)."
 (defun this-lisp-family ()
   "This Lisp's family as Roswell names it, or NIL."
   #+sbcl "sbcl" #+ccl "ccl" #+ecl "ecl" #+abcl "abcl" #+clisp "clisp"
-  #+allegro "allegro" #+cmucl "cmu"
-  #-(or sbcl ccl ecl abcl clisp allegro cmucl) nil)
+  #+allegro "allegro" #+cmucl "cmu" #+miser "miser"
+  #-(or sbcl ccl ecl abcl clisp allegro cmucl miser) nil)
 
 (defun roswell-impl (&optional (opts (uiop:getenv "ROS_OPTS")))
   "The Roswell impl this Lisp runs as (\"ccl-bin/1.14\"), from OPTS (Roswell's
@@ -55,6 +58,7 @@ from a parent)."
 
 (defparameter *lisp-program-families*
   '(("sbcl" . "sbcl") ("ecl" . "ecl") ("abcl" . "abcl") ("clisp" . "clisp")
+    ("miser" . "miser")
     ("ccl" . "ccl") ("ccl64" . "ccl") ("armcl" . "ccl") ("darm64cl" . "ccl")
     ("dx86cl" . "ccl") ("dx86cl64" . "ccl") ("lx86cl" . "ccl") ("lx86cl64" . "ccl")
     ("wx86cl" . "ccl") ("wx86cl64" . "ccl")
