@@ -28,7 +28,7 @@ load with ASDF (see SYSTEM-REGISTRY-FORM)."
   #+ecl
   (list (si:argv 0) "--norc")
   #+miser
-  (list (uiop:native-namestring (miser-sys:executable-pathname)) "--interactive")
+  (list (uiop:native-namestring (miser-sys:executable-pathname)))
   #-(or sbcl ccl ecl miser) nil)
 
 (defun lisp-family (name)
@@ -187,15 +187,14 @@ Any other or unknown Lisp: unchanged (CCL and ECL reject --noinform)."
 (defun image-command (command forms)
   "Argument list for COMMAND running FORMS. When COMMAND is the default (Roswell),
 it runs this same Lisp (WITH-ROSWELL-IMPL); when Roswell is not on PATH, the
-image is this Lisp's own runtime instead."
+image is this Lisp's own runtime instead. Either way the Lisp gets the option
+it needs to host a server (WITH-RUNTIME-OPTIONS)."
   (multiple-value-bind (program found) (find-program (first command))
     (let* ((default (equal command *default-image-command*))
            (prefix (and (not found) default (current-lisp-command)))
            (command (if (and found default) (with-roswell-impl command) command)))
-      (if prefix
-          (append prefix (eval-arguments forms))
-          (append (with-runtime-options (cons program (rest command)))
-                  (eval-arguments forms))))))
+      (append (with-runtime-options (or prefix (cons program (rest command))))
+              (eval-arguments forms)))))
 
 (defparameter *cl-repo-program* "cl-repo"
   "The cl-repo CLI that PROJECT-IMAGE-COMMAND runs an image through.")
