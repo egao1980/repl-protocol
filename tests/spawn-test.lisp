@@ -133,6 +133,20 @@ launches a second Lisp that writes MARKER late (job-object descendants)."
     (ok (not (noinform-p '("sh" "run" "--")))
         "no -L, a program that names no Lisp: none, whatever this Lisp is (#75)")))
 
+(deftest interactive-for-miser
+  ;; #83: Miser runs its options and exits unless told to stay.
+  (flet ((command (command)
+           (repl-protocol::image-command command '("(+ 1 2)"))))
+    (ok (member "--interactive" (command '("sh" "-L" "miser/fork-1" "run" "--")) :test #'equal)
+        "a Miser image stays up after its options")
+    (ok (= 1 (count "--interactive" (command '("sh" "-L" "miser/1" "run" "--" "--interactive"))
+                    :test #'equal))
+        "not twice")
+    (ok (not (member "--interactive" (command '("sh" "-L" "sbcl-bin/2.6.7" "run" "--")) :test #'equal))
+        "SBCL: none")
+    (ok (member "--interactive" (command '("/opt/miser/miser")) :test #'equal)
+        "a bare Miser program")))
+
 (deftest program-lisp-family-from-its-name
   (ok (equal "sbcl" (repl-protocol::program-lisp-family "sbcl")))
   (ok (equal "sbcl" (repl-protocol::program-lisp-family "/opt/homebrew/bin/sbcl")))

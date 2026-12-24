@@ -28,7 +28,7 @@ load with ASDF (see SYSTEM-REGISTRY-FORM)."
   #+ecl
   (list (si:argv 0) "--norc")
   #+miser
-  (list (uiop:native-namestring (miser-sys:executable-pathname)))
+  (list (uiop:native-namestring (miser-sys:executable-pathname)) "--interactive")
   #-(or sbcl ccl ecl miser) nil)
 
 (defun lisp-family (name)
@@ -162,18 +162,27 @@ kept after them. NIL when this image finds none of NAMES."
               (mapcar #'wire-form-string dirs)))))
 
 (defun with-runtime-options (command)
-  "COMMAND with SBCL's --noinform when the Lisp it runs is SBCL
-(COMMAND-LISP-FAMILY) and has none yet. A `-L`/`--lisp` command gets it at the
-end (Roswell passes it after its own options); a bare SBCL program right after
-the program, since runtime options come before toplevel ones. Any other or
-unknown Lisp: unchanged (CCL and ECL reject it; SBCL without it only prints
-its banner to the log)."
-  (cond ((or (not (equal (command-lisp-family command) "sbcl"))
-             (member "--noinform" command :test #'equal))
-         command)
-        ((names-lisp-p command) (append command (list "--noinform")))
-        (t (let ((after (rest (command-lisp-program command))))
-             (append (ldiff command after) (list "--noinform") after)))))
+  "COMMAND with the option the Lisp it runs (COMMAND-LISP-FAMILY) needs to host a
+server, when it has none yet.
+SBCL: --noinform. A `-L`/`--lisp` command gets it at the end (Roswell passes it
+after its own options); a bare SBCL program right after the program, since
+runtime options come before toplevel ones. SBCL without it only prints its
+banner to the log.
+Miser: --interactive, at the end. Without it Miser runs its options and exits,
+so the server would be gone as soon as it had written its port (#83).
+Any other or unknown Lisp: unchanged (CCL and ECL reject --noinform)."
+  (let ((family (command-lisp-family command)))
+    (cond ((equal family "miser")
+           (if (or (member "--interactive" command :test #'equal)
+                   (member "-i" command :test #'equal))
+               command
+               (append command (list "--interactive"))))
+          ((or (not (equal family "sbcl"))
+               (member "--noinform" command :test #'equal))
+           command)
+          ((names-lisp-p command) (append command (list "--noinform")))
+          (t (let ((after (rest (command-lisp-program command))))
+               (append (ldiff command after) (list "--noinform") after))))))
 
 (defun image-command (command forms)
   "Argument list for COMMAND running FORMS. When COMMAND is the default (Roswell),
