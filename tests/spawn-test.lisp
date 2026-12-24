@@ -76,10 +76,14 @@ launches a second Lisp that writes MARKER late (job-object descendants)."
     dir))
 
 (deftest project-image-command-runs-through-cl-repo
-  (let ((project (%scratch-directory))
-        (plain (%scratch-directory))
-        (cl-repo "/opt/cl-repo/bin/cl-repo")
-        (repl-protocol:*default-image-command* '("sh" "run" "--")))
+  ;; PROGRAM stands in for Roswell: any program every PATH has (Windows
+  ;; outside Git Bash has no sh).
+  (let* ((project (%scratch-directory))
+         (plain (%scratch-directory))
+         (cl-repo "/opt/cl-repo/bin/cl-repo")
+         (program (if (uiop:os-windows-p) "cmd" "sh"))
+         (default (list program "run" "--"))
+         (repl-protocol:*default-image-command* default))
     (unwind-protect
          (progn
            (with-open-file (o (merge-pathnames "demo.asd" project) :direction :output)
@@ -87,17 +91,17 @@ launches a second Lisp that writes MARKER late (job-object descendants)."
            (ok (cl-repo-project-p project))
            (ok (not (cl-repo-project-p plain)) "no .asd: not a project")
            (ok (not (cl-repo-project-p nil)))
-           (ok (equal (list cl-repo "run" "--" "sh" "run" "--")
+           (ok (equal (list* cl-repo "run" "--" default)
                       (project-image-command project :cl-repo cl-repo))
                "a project: cl-repo run -- <command>")
            (ok (equal (list cl-repo "run" "--" "my-lisp" "-q")
                       (project-image-command project :cl-repo cl-repo :command '("my-lisp" "-q")))
                "an explicit command is wrapped as given")
-           (ok (equal '("sh" "run" "--") (project-image-command plain :cl-repo cl-repo))
+           (ok (equal default (project-image-command plain :cl-repo cl-repo))
                "not a project: the command unchanged")
-           (ok (equal '("sh" "run" "--") (project-image-command project :cl-repo nil))
+           (ok (equal default (project-image-command project :cl-repo nil))
                "no cl-repo: the command unchanged")
-           (ok (equal '("sh" "run" "--") (project-image-command project :cl-repo "C:/bin/cl-repo.cmd"))
+           (ok (equal default (project-image-command project :cl-repo "C:/bin/cl-repo.cmd"))
                "a .cmd cl-repo is not used"))
       (uiop:delete-directory-tree project :validate t :if-does-not-exist :ignore)
       (uiop:delete-directory-tree plain :validate t :if-does-not-exist :ignore))))

@@ -774,7 +774,7 @@ it: ask for the mode until it is no longer :DROP. A backend without the
     :trace-function
     :threads :kill-thread))
 
-(defparameter *stepping-implementations* '("SBCL")
+(defparameter *stepping-implementations* '("SBCL" "Miser")
   "Images whose Swank / Slynk backend steps (SLDB-STEP-INTO and the rest). In
 the others STEP is the image's own terminal stepper: it waits on a terminal
 nobody answers (#53).")
@@ -796,7 +796,7 @@ implementation type: (TYPE (CAPABILITY . REASON) …). Third-party gaps
 (cl-stack-micro#9, #40): the capability is not claimed, the operation refuses.")
 
 (defparameter *no-stepper-reason*
-  "Swank and Slynk step only in SBCL; elsewhere STEP is the image's own terminal stepper, which waits on a terminal nobody answers (#53)")
+  "Swank and Slynk step only in SBCL and Miser; elsewhere STEP is the image's own terminal stepper, which waits on a terminal nobody answers (#53)")
 
 (defun image-implementation (conn)
   "The image's implementation type (\"SBCL\", \"ECL\" …), asked once; NIL when
