@@ -28,12 +28,12 @@
 
 (defsystem "repl-protocol/conformance"
   :description "Shared conformance suite for repl-protocol backends (needs a live session)"
-  :depends-on ("repl-protocol" "rove")
+  :depends-on ("repl-protocol" (:version "rove" "0.15.1"))
   :pathname "tests"
   :components ((:file "conformance")))
 
 (defsystem "repl-protocol/tests"
-  :depends-on ("repl-protocol/swank-family" "repl-protocol/conformance" "rove" "flexi-streams" "usocket" "io-socket"
+  :depends-on ("repl-protocol/swank-family" "repl-protocol/conformance" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2") "flexi-streams" "usocket" "io-socket"
                (:version "process-backend-uiop" "0.3.1"))
   :pathname "tests"
   :serial t
