@@ -361,10 +361,29 @@ for later inspection, and return (output printed-values id)."
   (repl-inspect conn (format nil "(nth ~D (gethash ~D ~A::*repl-protocol-values*))"
                              index (eval-result-id result) (wire-connection-rpc-package conn))))
 
+(defun compile-buffer (conn filename)
+  "The buffer name for a compile request of code from FILENAME (a string or NIL).
+FILENAME itself, so that notes and definitions name the file; on ABCL its last
+part: the backend there makes a pathname with the buffer as :NAME, which may
+hold no / (lisp-mcp#185)."
+  (cond ((null filename) "repl")
+        ((equalp (image-implementation conn) "Armed Bear Common Lisp")
+         (subseq filename (1+ (or (position-if (lambda (char) (find char "/\\")) filename
+                                               :from-end t)
+                                  -1))))
+        (t filename)))
+
 (defmethod repl-compile-string ((conn swank-family-connection) string &key package filename (position 0))
-  (call-with-result conn (rpc conn :compile-string string (or filename "repl") (list (list :position (1+ position)))
-                              filename nil)
-                    #'parse-compile-result :package package))
+  (let ((buffer (compile-buffer conn filename)))
+    (call-with-result conn (rpc conn :compile-string string buffer (list (list :position (1+ position)))
+                                filename nil)
+                      (lambda (form)
+                        ;; the notes name the buffer: give them the file again
+                        (parse-compile-result
+                         (if (or (null filename) (string= buffer filename))
+                             form
+                             (subst filename buffer form :test #'equal))))
+                      :package package)))
 
 (defmethod repl-compile-file ((conn swank-family-connection) pathname &key load)
   ;; COMPILE-FILE-FOR-EMACS only compiles; the client loads the fasl, as SLIME does.
