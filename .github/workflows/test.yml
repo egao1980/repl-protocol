@@ -33,6 +33,9 @@ jobs:
       - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
       - name: lisp-check
         shell: bash
+        env:
+          # Source lint can use the client's dependencies, as in the shared CI action.
+          CL_REPO_CLIENT_TREE: accept
         run: |
           cl_repo() {
             CL_REPOSITORY_CLIENT_DIR="$CL_REPOSITORY_DEST" \
