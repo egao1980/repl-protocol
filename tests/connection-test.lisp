@@ -128,6 +128,16 @@
                        ((string= op "DEFS")
                         ;; #47: find-definitions; the name is the wire text of the location to return
                         (send (list :return (list :ok (list (list "(DEFUN F)" (read-wire-form (second form))))) id)))
+                       ((string= op "COMPILE-IN")
+                        ;; lisp-mcp#185: one note, whose message names the buffer that was sent
+                        (send (list :return
+                                    (list :ok (list :compilation-result
+                                                    (list (list :severity :warning
+                                                                :message (format nil "buffer ~A" (third form))
+                                                                :location (list :location (list :buffer (third form))
+                                                                                (list :offset 4 0) nil)))
+                                                    t 0.1 nil nil))
+                                    id)))
                        ((string= op "SLOW") nil)
                        ((string= op "DELAY")
                         ;; a long evaluation: the reply comes after a few silent seconds
@@ -626,6 +636,7 @@
 (defmethod rpc-symbol ((conn image-kind-test-connection) operation)
   (case operation
     (:connection-info (wsym "T" (format nil "CONNECTION-INFO-~A" (test-image-kind conn))))
+    (:compile-string (wsym "T" "COMPILE-IN"))
     (t (error 'repl-protocol-error :message (format nil "no RPC for ~S" operation)))))
 
 (deftest step-only-on-images-that-step
@@ -665,6 +676,23 @@
           (ok (signals (repl-restart-frame conn 0) 'repl-not-supported) "REPL-RESTART-FRAME refuses"))
         (when (member :return-from-frame missing)
           (ok (signals (repl-return-from-frame conn 0 "1") 'repl-not-supported) "REPL-RETURN-FROM-FRAME refuses"))))))
+
+(deftest compile-string-names-a-buffer-the-image-takes
+  ;; lisp-mcp#185: ABCL's backend makes a pathname with the buffer as its :NAME,
+  ;; and a name with a / in it is an error there
+  (dolist (case '(("SBCL" "/tmp/src/a.lisp" "/tmp/src/a.lisp")
+                  ("Armed Bear Common Lisp" "/tmp/src/a.lisp" "a.lisp")
+                  ("Armed Bear Common Lisp" "C:\\src\\a.lisp" "a.lisp")
+                  ("Armed Bear Common Lisp" nil "repl")))
+    (destructuring-bind (kind filename buffer) case
+      (with-fake-server (conn 'image-kind-test-connection)
+        (setf (slot-value conn 'kind) kind)
+        (let ((note (first (compile-result-notes
+                            (repl-compile-string conn "(foo)" :filename filename)))))
+          (ok (equal (format nil "buffer ~A" buffer) (compiler-note-message note))
+              (format nil "~A, ~A: buffer ~A" kind filename buffer))
+          (ok (equal (or filename "repl") (source-location-file (compiler-note-location note)))
+              "a note is in the file that was given"))))))
 
 (deftest open-channel-without-mrepl-names-the-protocol-function
   ;; #23: Swank has no CREATE-MREPL; the refusal names REPL-OPEN-CHANNEL, which
