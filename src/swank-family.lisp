@@ -66,11 +66,12 @@
   "SOURCE-LOCATION from (:location (:file f) (:position p) …) or (:error msg).
 A file location without (:line n) gets its line from the file when this host
 can read it (FILE-POSITION-LINE; for ABCL's (:function-name n), FILE-DEFINITION-LINE,
-#40), and its POSITION becomes that character offset."
+#40), and its POSITION becomes that character offset. (:align t) means the form
+that starts at or after the position (#107)."
   (cond ((and (consp form) (wire-symbol= (first form) "ERROR"))
          (make-instance 'source-location :error (second form)))
         ((and (consp form) (wire-symbol= (first form) "LOCATION"))
-         (let (file from-file position line snippet function-name)
+         (let (file from-file position line snippet function-name align)
            (dolist (part (rest form))
              (when (consp part)
                (let ((k (symbol-name-of (first part))))
@@ -82,10 +83,11 @@ can read it (FILE-POSITION-LINE; for ABCL's (:function-name n), FILE-DEFINITION-
                                                                (+ (second part) (or (third part) 0)))))
                        ((equal k "LINE") (setf line (second part)))
                        ((equal k "SNIPPET") (setf snippet (second part)))
+                       ((equal k "ALIGN") (setf align (second part)))
                        ((equal k "FUNCTION-NAME") (setf function-name (and (stringp (second part)) (second part))))))))
            (when (and from-file (null line))
              (multiple-value-bind (found-line char)
-                 (cond ((or position snippet) (file-position-line file position snippet))
+                 (cond ((or position snippet) (file-position-line file position snippet align))
                        (function-name (file-definition-line file function-name)))
                (when found-line
                  (setf line found-line position char))))
