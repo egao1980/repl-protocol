@@ -145,34 +145,36 @@
 
 (deftest reply-is-cut-to-fit-a-message
   ;; #95
-  (let ((repl-protocol::*message-limit* 20000))
-    (call-with-evaluating-server
+  (call-with-evaluating-server
      1
      (lambda (conn)
-       (flet ((octets (r)
-                (length (encode-message (list :return (list :ok (list (eval-result-output r) (eval-result-values r)))
-                                              1)))))
-         (testing "what fits is whole"
-           (let ((r (repl-eval conn "(progn (write-string (make-string 8000 :initial-element #\\a))
+       ;; the first request brings the support code, which is over the limit used here
+       (repl-eval conn "nil")
+       (let ((repl-protocol::*message-limit* 20000))
+         (flet ((octets (r)
+                  (length (encode-message (list :return (list :ok (list (eval-result-output r) (eval-result-values r)))
+                                                1)))))
+           (testing "what fits is whole"
+             (let ((r (repl-eval conn "(progn (write-string (make-string 8000 :initial-element #\\a))
                                             (make-string 8000 :initial-element #\\b))")))
-             (ok (= (length (eval-result-output r)) 8000))
-             (ok (= (length (first (eval-result-values r))) 8002))))
-         (loop for (what code) in '(("output" "(progn (write-string (make-string 20001 :initial-element #\\a)) nil)")
-                                    ("a value" "(make-string 20001 :initial-element #\\b)")
-                                    ("escaped characters" "(make-string 15000 :initial-element #\\\")")
-                                    ("characters of 3 octets"
-                                     "(progn (write-string (make-string 15000 :initial-element (code-char 8364))) nil)")
-                                    ("both, and several values"
-                                     "(progn (write-string (make-string 30000 :initial-element #\\a))
+               (ok (= (length (eval-result-output r)) 8000))
+               (ok (= (length (first (eval-result-values r))) 8002))))
+           (loop for (what code) in '(("output" "(progn (write-string (make-string 20001 :initial-element #\\a)) nil)")
+                                      ("a value" "(make-string 20001 :initial-element #\\b)")
+                                      ("escaped characters" "(make-string 15000 :initial-element #\\\")")
+                                      ("characters of 3 octets"
+                                       "(progn (write-string (make-string 15000 :initial-element (code-char 8364))) nil)")
+                                      ("both, and several values"
+                                       "(progn (write-string (make-string 30000 :initial-element #\\a))
                                         (values 1 (make-string 30000 :initial-element #\\b) 3))"))
-               do (testing what
-                    (let ((r (repl-eval conn code)))
-                      (ok (search "[cut by repl-protocol: "
-                                  (format nil "~A~{~A~}" (eval-result-output r) (eval-result-values r))))
-                      (ok (< 9000 (octets r) 20007)))))
-         (testing "a request over the limit is refused before it is sent"
-           (ok (signals (repl-eval conn (make-string 20001 :initial-element #\Space)) 'repl-protocol-error)))
-         (ok (equal (eval-result-values (repl-eval conn "(+ 1 2)")) '("3"))))))))
+                 do (testing what
+                      (let ((r (repl-eval conn code)))
+                        (ok (search "[cut by repl-protocol: "
+                                    (format nil "~A~{~A~}" (eval-result-output r) (eval-result-values r))))
+                        (ok (< 9000 (octets r) 20007)))))
+           (testing "a request over the limit is refused before it is sent"
+             (ok (signals (repl-eval conn (make-string 20001 :initial-element #\Space)) 'repl-protocol-error)))
+           (ok (equal (eval-result-values (repl-eval conn "(+ 1 2)")) '("3"))))))))
 
 (deftest image-tells-the-connections-that-asked
   ;; #87
