@@ -801,6 +801,25 @@ frame 0, else (no :EVAL-IN-FRAME, #40) in OUTER's thread."
           (ok (or (listp r) (eq r :signalled)) "find-definitions: a list or the condition"))
         (ok (= depth (length (repl-debugger-states conn))) "still unchanged"))))
   (abort-debugger conn)
+  (testing "compile-string reads with :readtable (#79)"
+    ;; the file's own syntax: [1 2] is a list, by a readtable that a form in the image names
+    (repl-eval conn "(defun conformance-readtable ()
+    (let ((table (copy-readtable nil)))
+      (set-macro-character #\\[ (lambda (s c) (declare (ignore c)) (cons 'list (read-delimited-list #\\] s t))) nil table)
+      (set-syntax-from-char #\\] #\\) table)
+      table))")
+    (let ((r (repl-compile-string conn "(defun conformance-bracket () [1 2])"
+                                  :readtable "(conformance-readtable)")))
+      (ok (typep r 'compile-result))
+      (ok (compile-result-success-p r)))
+    (ok (equal (eval-result-values (repl-eval conn "(conformance-bracket)")) '("(1 2)")))
+    (ok (equal (eval-result-values (repl-eval conn "(length '(a [b))")) '("2"))
+        "the readtable is gone after the compile")
+    (let ((state (repl-compile-string conn "(defun conformance-bracket () [3])" :readtable "42")))
+      (ok (typep state 'debugger-state) "a form that gives no readtable is an error in the image")
+      (ok (search "42, not a readtable" (debugger-state-condition state))))
+    (abort-debugger conn)
+    (ok (equal (eval-result-values (repl-eval conn "(conformance-bracket)")) '("(1 2)"))))
   (testing "compile-file loads the result"
     (let ((file (uiop:with-temporary-file (:pathname p :type "lisp" :keep t)
                   (with-open-file (out p :direction :output :if-exists :supersede)

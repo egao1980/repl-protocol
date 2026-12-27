@@ -373,10 +373,28 @@ hold no / (lisp-mcp#185)."
                                   -1))))
         (t filename)))
 
-(defmethod repl-compile-string ((conn swank-family-connection) string &key package filename (position 0))
-  (let ((buffer (compile-buffer conn filename)))
-    (call-with-result conn (rpc conn :compile-string string buffer (list (list :position (1+ position)))
-                                filename nil)
+(defun with-readtable-form (conn readtable form)
+  "Server form: FORM, reading source with the readtable that the text READTABLE
+gives when it is read and evaluated in the request package. Another value is an
+error here: with it in place ABCL's debugger could not read either."
+  (let* ((rpc (wire-connection-rpc-package conn))
+         (table (wsym rpc "TABLE")))
+    (cl-form "LET*"
+             (list (list table (with-buffer-syntax-form
+                                   conn (cl-form "EVAL" (cl-form "READ-FROM-STRING" readtable))))
+                   (list (wsym rpc "*BUFFER-READTABLE*")
+                         (cl-form "IF" (cl-form "READTABLEP" table)
+                                  table
+                                  (cl-form "ERROR" "The :READTABLE form gave ~S, not a readtable."
+                                           table))))
+             form)))
+
+(defmethod repl-compile-string ((conn swank-family-connection) string
+                                &key package filename (position 0) readtable)
+  (let* ((buffer (compile-buffer conn filename))
+         (form (rpc conn :compile-string string buffer (list (list :position (1+ position)))
+                    filename nil)))
+    (call-with-result conn (if readtable (with-readtable-form conn readtable form) form)
                       (lambda (form)
                         ;; the notes name the buffer: give them the file again
                         (parse-compile-result
