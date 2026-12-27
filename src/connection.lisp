@@ -110,7 +110,7 @@ The other INITARGS go to MAKE-INSTANCE."
     (setf (wire-reader-thread conn)
           (bt2:make-thread (lambda () (reader-loop conn))
                            :name (format nil "repl wire reader ~A:~D" host port)))
-    (wire-log :info conn "repl connected")
+    (wire-log :debug conn "repl connected")
     (wire-after-open conn)
     conn))
 
@@ -163,7 +163,7 @@ the caller's problem, only logged."
                   (wire-close-reason conn) (or (wire-close-reason conn) "closed by client"))
             (bt2:condition-broadcast (wire-cv conn))
             t))
-    (wire-log :info conn "repl closed" :reason (wire-close-reason conn)))
+    (wire-log :debug conn "repl closed" :reason (wire-close-reason conn)))
   ;; Shut down first so the reader thread's blocking read returns, join it,
   ;; and only then free the descriptor: closing an fd another thread is
   ;; selecting on can corrupt SBCL's fd handling. Idempotent.
@@ -217,7 +217,7 @@ DEADLINE-STREAM-SHUTDOWN on every OS (io-socket 0.3.0)."
     ;; 0.6.0: the image ended it (exited, socket closed): tell the listener
     ;; once; a close by the client sends nothing
     (when peer
-      (wire-log :info conn "repl closed by the image" :reason (wire-close-reason conn))
+      (wire-log :debug conn "repl closed by the image" :reason (wire-close-reason conn))
       (notify-listener conn :closed (wire-close-reason conn)))))
 
 (defun event-head (form)

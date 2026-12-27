@@ -684,10 +684,12 @@ every debugger level."
         :continue
         '("(progn (cerror \"Go on.\" \"stopped\") :went-on)" "CONTINUE" "WENT-ON")
         :kill-thread
-        '("#+sbcl (sb-thread:make-thread (lambda () (sleep 60)) :name \"conformance victim\")
-#+ccl (ccl:process-run-function \"conformance victim\" #'sleep 60)
-#+ecl (mp:process-run-function \"conformance victim\" #'sleep 60)
-#+abcl (threads:make-thread (lambda () (sleep 60)) :name \"conformance victim\")"
+        '(";; ABCL ends a thread only between two calls
+(flet ((idle () (loop repeat 600 do (sleep 0.1))))
+  #+sbcl (sb-thread:make-thread #'idle :name \"conformance victim\")
+  #+ccl (ccl:process-run-function \"conformance victim\" #'idle)
+  #+ecl (mp:process-run-function \"conformance victim\" #'idle)
+  #+abcl (threads:make-thread #'idle :name \"conformance victim\"))"
           "conformance victim"))
   "Phrases for a Common Lisp image.")
 
