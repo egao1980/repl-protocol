@@ -26,13 +26,33 @@ threads on every Lisp."
      (let ((home (find-package ,rpc)))
        (flet ((forget (name)
                 (let ((symbol (find-symbol name home)))
-                  (when symbol (unintern symbol home)))))
+                  (when symbol (unintern symbol home))))
+              ;; → (values text octets): STRING, cut when it takes more than LIMIT
+              ;; octets on the wire (UTF-8, \" and \\ escaped). OCTETS is a bound
+              (cut (string limit)
+                (let ((length (length string)) (octets 0))
+                  (if (<= (* 4 length) limit)
+                      (values string (* 4 length))
+                      (dotimes (i length (values string octets))
+                        (let* ((char (char string i))
+                               (code (char-code char))
+                               (size (cond ((or (char= char #\") (char= char #\\)) 2)
+                                           ((< code 128) 1)
+                                           ((< code 2048) 2)
+                                           ((< code 65536) 3)
+                                           (t 4))))
+                          (when (> (+ octets size) limit)
+                            (return (values (format nil "~A~%[cut by repl-protocol: ~D of ~D characters]"
+                                                    (subseq string 0 i) i length)
+                                            octets)))
+                          (incf octets size)))))))
          (ecase op
-           ;; NAME STRING FORGOTTEN: evaluate STRING's forms in order, as a REPL
-           ;; would (an IN-PACKAGE applies to the forms after it), and keep the
-           ;; last one's values under NAME. → (output printed-values)
+           ;; NAME STRING FORGOTTEN LIMIT: evaluate STRING's forms in order, as a REPL
+           ;; would (an IN-PACKAGE applies to the forms after it), and keep the last
+           ;; one's values under NAME. → (output printed-values), at most LIMIT octets
+           ;; of text (#95): the output gets what the values leave, half at least
            (:eval
-            (destructuring-bind (string forgotten) args
+            (destructuring-bind (string forgotten limit) args
               (mapc #'forget forgotten)
               (let ((symbol (intern name home))
                     (out (make-string-output-stream))
@@ -51,7 +71,17 @@ threads on every Lisp."
                          (set symbol vals)
                          (setq vals (mapcar #'prin1-to-string vals)))
                        (setq done t)
-                       (list (get-output-stream-string out) vals))
+                       (multiple-value-bind (output octets)
+                           (cut (get-output-stream-string out)
+                                (max (floor limit 2)
+                                     (- limit (* 4 (reduce #'+ vals :key #'length)))))
+                         (decf limit octets)
+                         (list output
+                               (mapcar (lambda (value)
+                                         (multiple-value-bind (text octets) (cut value limit)
+                                           (setq limit (max 0 (- limit octets)))
+                                           text))
+                                       vals))))
                   (unless done (forget name))))))
            ;; connection NAME closed: its results go
            (:closed

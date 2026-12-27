@@ -99,15 +99,17 @@ is dropped and REPL-CONNECTION-ERROR is signalled with the IO-WRITE-TIMEOUT as
 cause."
   (when (wire-closed conn)
     (error 'repl-connection-error :message (or (wire-close-reason conn) "connection is closed")))
-  (let ((failure
-          (bt2:with-lock-held ((wire-send-lock conn))
-            (handler-case (progn (write-message (wire-stream conn) form) nil)
-              (io-socket:io-timeout (e)
-                (list (format nil "write timed out (no progress for ~A s): the image stopped reading"
-                              (io-socket:io-timeout-seconds e))
-                      e))
-              (stream-error (e)
-                (list "write failed" e))))))
+  (let* ((octets (encode-message form)) ; signals before anything is on the wire
+         (stream (wire-stream conn))
+         (failure
+           (bt2:with-lock-held ((wire-send-lock conn))
+             (handler-case (progn (write-sequence octets stream) (finish-output stream) nil)
+               (io-socket:io-timeout (e)
+                 (list (format nil "write timed out (no progress for ~A s): the image stopped reading"
+                               (io-socket:io-timeout-seconds e))
+                       e))
+               (stream-error (e)
+                 (list "write failed" e))))))
     (when failure
       (destructuring-bind (message cause) failure
         (when (typep cause 'io-socket:io-timeout)
@@ -371,7 +373,12 @@ and its reply is collected by WIRE-AWAIT after a restart."
         (let ((id (incf (wire-next-id conn))))
           (setf (gethash id (wire-pending conn)) (list :waiting))
           (values id (wire-debug-serial conn))))
-    (wire-send conn (list :emacs-rex form (or package "COMMON-LISP-USER") thread id))
+    (let ((sent nil))
+      (unwind-protect
+           (progn (wire-send conn (list :emacs-rex form (or package "COMMON-LISP-USER") thread id))
+             (setf sent t))
+        (unless sent
+          (bt2:with-lock-held ((wire-lock conn)) (remhash id (wire-pending conn))))))
     (wire-await conn id :timeout timeout :serial serial)))
 
 (defun wire-await (conn id &key (timeout *repl-timeout*) (serial nil) (resumed nil) (trigger nil))

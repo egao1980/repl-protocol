@@ -337,7 +337,9 @@ the image drops to keep the last *KEPT-RESULTS*."
 and keeps its values for REPL-INSPECT-RESULT under ID."
   (multiple-value-bind (id forgotten) (note-evaluation conn)
     (values (image-call (connection-image-support conn) :eval (result-name conn id) string
-                        (loop for old in forgotten collect (result-name conn old)))
+                        (loop for old in forgotten collect (result-name conn old))
+                        ;; room for the reply's own syntax and notes on what was cut
+                        (max 0 (- *message-limit* 2000)))
             id)))
 
 (defmethod repl-eval ((conn swank-family-connection) string &key package (timeout *repl-timeout*) thread)

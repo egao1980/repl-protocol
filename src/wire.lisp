@@ -277,11 +277,19 @@ T, keywords and WIRE-SYMBOLs are allowed."
 
 ;;; Framing
 
+(defvar *message-limit* #xFFFFFF
+  "Octets one message can hold: its length is six hex digits.")
+
 (defun encode-message (form)
-  "Octets of FORM framed for the wire."
+  "Octets of FORM framed for the wire. REPL-PROTOCOL-ERROR when they do not fit
+one message."
   (let* ((payload (babel:string-to-octets (wire-form-string form) :encoding :utf-8))
-         (header (babel:string-to-octets (format nil "~6,'0X" (length payload)) :encoding :latin-1)))
-    (concatenate '(vector (unsigned-byte 8)) header payload)))
+         (size (length payload)))
+    (when (> size *message-limit*)
+      (wire-error "a message of ~D octets is over the wire's limit of ~D" size *message-limit*))
+    (concatenate '(vector (unsigned-byte 8))
+                 (babel:string-to-octets (format nil "~6,'0X" size) :encoding :latin-1)
+                 payload)))
 
 (defun write-message (stream form)
   "Write FORM to STREAM as one framed message and flush."
