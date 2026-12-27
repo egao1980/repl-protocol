@@ -20,6 +20,7 @@
   `(progn ,@body))
 
 (defun init-inspector (string)
+  "A view titled with the value of the form in STRING, and no parts."
   (list :title (prin1-to-string (eval (read-from-string string))) :id 1 :content (list nil 0 0 0)))
 
 (in-package #:repl-protocol/tests)

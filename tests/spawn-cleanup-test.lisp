@@ -57,7 +57,7 @@
                            (lambda (port)
                              (error 'repl-connection-error :message (format nil "no server at ~D" port)))
                            :timeout 60)
-                     'repl-connection-error))
+                          'repl-connection-error))
              (ok (not (probe-file port-file)))
              (ok (not (probe-file (log-of port-file))))
              (sleep 6)

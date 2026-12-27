@@ -112,8 +112,8 @@ can share an image."
          (install `(progn (setf (symbol-function ,name) (eval (read-from-string ,code))
                                 (symbol-function ,hook) (lambda (connection)
                                                           (funcall ,name :closed connection)))
-                          (pushnew ,hook *connection-closed-hook*)
-                          ,name)))
+                     (pushnew ,hook *connection-closed-hook*)
+                     ,name)))
     (image-form rpc `(if (fboundp ,name)
                          ,name
                          (eval (read-from-string ,(wire-form-string (image-form rpc install))))))))

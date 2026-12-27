@@ -24,7 +24,7 @@
     (unwind-protect
          (progn (setf stack-log:*log-backend* backend
                       stack-log:*log-level* level)
-                (funcall function))
+           (funcall function))
       (setf stack-log:*log-backend* old-backend
             stack-log:*log-level* old-level))))
 

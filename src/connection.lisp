@@ -556,16 +556,15 @@ NIL when it is not running or the image does not name its thread within SECONDS
         (case status
           (:closed (error 'repl-connection-error :message (or value "connection closed")))
           (:timeout
-           progn
-             (wire-log :debug conn "request timed out" :request id :seconds timeout)
-             (restart-case (error 'repl-timeout :seconds timeout :request id)
-               (keep-waiting ()
-                 :report "Keep waiting for the reply"
-                 (setf deadline (and timeout (deadline-after timeout))))
-               (interrupt ()
-                 :report "Interrupt the request in the image"
-                 (interrupt-request conn id)
-                 (setf deadline (and timeout (deadline-after timeout))))))
+           (wire-log :debug conn "request timed out" :request id :seconds timeout)
+           (restart-case (error 'repl-timeout :seconds timeout :request id)
+             (keep-waiting ()
+               :report "Keep waiting for the reply"
+               (setf deadline (and timeout (deadline-after timeout))))
+             (interrupt ()
+               :report "Interrupt the request in the image"
+               (interrupt-request conn id)
+               (setf deadline (and timeout (deadline-after timeout))))))
           (t (return (values status value))))))))
 
 (defun wire-call (conn form &key package (timeout *repl-timeout*))
