@@ -97,10 +97,12 @@
                         (send (list :return (list :ok "resent") id)))
                        ((string= op "ASK")
                         ;; #10: the image asks a question; the client must answer it
-                        (send (list (if (equal (second form) "yn") :y-or-n-p :read-from-minibuffer)
-                                    1 7 "Value: " nil))
+                        (send (if (equal (second form) "read")
+                                  (list :read-string 1 7)
+                                  (list (if (equal (second form) "yn") :y-or-n-p :read-from-minibuffer)
+                                        1 7 "Value: " nil)))
                         (let ((answer (loop for m = (read-message stream)
-                                            when (string= (symbol-name (first m)) "EMACS-RETURN")
+                                            when (member (symbol-name (first m)) '("EMACS-RETURN" "EMACS-RETURN-STRING") :test #'string=)
                                               return m)))
                           (send (list :return (list :ok (list (symbol-name (first answer))
                                                               (second answer) (third answer)
@@ -590,6 +592,21 @@
             (lambda (kind thread tag prompt) (push (list kind thread tag prompt) asked) "42"))
       (ok (equal (wire-call conn (list (wsym "T" "ASK") "line") :timeout 5) '("EMACS-RETURN" 1 7 "42")))
       (ok (equal asked '((:read-from-minibuffer 1 7 "Value: ")))))))
+
+(deftest failing-prompt-functions-answer-the-default
+  ;; #96: the image waits for the answer, whatever the function does
+  (with-fake-server (conn)
+    (flet ((ask (what) (wire-call conn (list (wsym "T" "ASK") what) :timeout 5)))
+      (setf (wire-prompt-function conn) (lambda (&rest args) (declare (ignore args)) (error "failed"))
+            (wire-read-string-function conn) (lambda (&rest args) (declare (ignore args)) (error "failed")))
+      (testing "an error"
+        (ok (equal (ask "line") '("EMACS-RETURN" 1 7 nil)))
+        (ok (equal (ask "yn") '("EMACS-RETURN" 1 7 nil)))
+        (ok (equal (ask "read") '("EMACS-RETURN-STRING" 1 7 ""))))
+      (testing "an answer that cannot be sent"
+        (setf (wire-prompt-function conn) (constantly #'car))
+        (ok (equal (ask "line") '("EMACS-RETURN" 1 7 nil))))
+      (ok (repl-connected-p conn)))))
 
 (deftest swank-open-isolates-input
   ;; #10: a Swank connection without an environment reads end of file from

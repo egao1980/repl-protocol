@@ -228,17 +228,29 @@ connect and copy its text into the channel's output buffer."
            (ignoring-wire-errors (usocket:socket-close socket))))))
    :name (format nil "repl channel ~A output" (repl-channel-remote-id channel))))
 
+(defun answer-image (conn head thread tag default function)
+  "Answer a question the image's THREAD asks (TAG) with what FUNCTION returns, as
+a HEAD message, from another thread (the reader must go on). The image waits
+for it: an error in FUNCTION becomes a warning and the answer DEFAULT (#96)."
+  (bt2:make-thread
+   (lambda ()
+     (let ((answer (handler-case (let ((answer (funcall function)))
+                                   (wire-form-string answer) ; it can be sent
+                                   answer)
+                     (error (e)
+                       (warn "REPL ~(~A~) function failed: ~A" head e)
+                       default))))
+       (ignoring-wire-errors (wire-send conn (list head thread tag answer)))))
+   :name "repl answer"))
+
 (defun answer-prompt (conn kind args)
-  "Answer a question the image asks (ARGS: thread tag prompt …) with the
-connection's prompt function, from another thread (the reader must go on)."
+  "Answer a prompt of the image (ARGS: thread tag prompt …) with the connection's
+prompt function."
   (destructuring-bind (thread tag &optional prompt &rest more) args
     (declare (ignore more))
     (let ((fn (wire-prompt-function conn)))
-      (bt2:make-thread (lambda ()
-                         (ignoring-wire-errors
-                           (wire-send conn (list :emacs-return thread tag
-                                                 (funcall fn kind thread tag prompt)))))
-                       :name "repl prompt"))))
+      (answer-image conn :emacs-return thread tag nil
+                    (lambda () (funcall fn kind thread tag prompt))))))
 
 (defun same-restarts-p (old new)
   "True when debugger states OLD and NEW offer the same restarts (names and descriptions)."
@@ -306,11 +318,8 @@ connection's prompt function, from another thread (the reader must go on)."
         ("READ-STRING"
          (destructuring-bind (thread tag) (rest form)
            (let ((fn (wire-read-string-function conn)))
-             (bt2:make-thread (lambda ()
-                                (ignoring-wire-errors
-                                  (wire-send conn (list :emacs-return-string thread tag
-                                                        (funcall fn thread tag)))))
-                              :name "repl read-string"))))
+             (answer-image conn :emacs-return-string thread tag ""
+                           (lambda () (funcall fn thread tag))))))
         ;; #10: an interactive restart or a prompt waits for this answer;
         ;; without one its thread hangs
         ("READ-FROM-MINIBUFFER" (answer-prompt conn :read-from-minibuffer (rest form)))
