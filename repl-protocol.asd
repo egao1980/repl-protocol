@@ -1,5 +1,5 @@
 (defsystem "repl-protocol"
-  :version "0.16.0"
+  :version "0.17.0"
   :description "CLOS protocol for a session with a live runtime (Lisp image, Python, JavaScript, shell): eval, debugger, inspector, look-up, trace, capabilities"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -29,7 +29,7 @@
 
 (defsystem "repl-protocol/conformance"
   :description "Shared conformance suite for repl-protocol backends (needs a live session)"
-  :depends-on ("repl-protocol" (:version "rove" "0.15.1"))
+  :depends-on ("repl-protocol" "alexandria" (:version "rove" "0.15.1"))
   :pathname "tests"
   :components ((:file "conformance")))
 

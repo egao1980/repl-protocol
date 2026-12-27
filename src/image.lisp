@@ -103,6 +103,49 @@ threads on every Lisp."
            (:thread
             (let ((symbol (find-symbol name home)))
               (and symbol (boundp symbol) (symbol-value symbol))))
+           ;; NAME LIMIT: this connection gets what the image's code tells NOTIFY (#87).
+           ;; DATA must read back on the other side, so it is checked before it is sent
+           (:listen
+            (let* ((limit (first args))
+                   (symbol (intern name home))
+                   (package (or (find-package "REPL-PROTOCOL.IMAGE")
+                                (ignore-errors (make-package "REPL-PROTOCOL.IMAGE" :use '()))
+                                (find-package "REPL-PROTOCOL.IMAGE")))
+                   (notify (intern "NOTIFY" package)))
+              (setf (get symbol 'repl-protocol-connection) *emacs-connection*
+                    (get symbol 'repl-protocol-listener) t)
+              (setf (symbol-function notify)
+                    (lambda (kind data)
+                      (labels ((octets (data)
+                                 (typecase data
+                                   (string (+ 3 (* 4 (length data))))
+                                   ((or null (eql t)) 4)
+                                   (keyword (+ 4 (* 4 (length (symbol-name data)))))
+                                   (integer (+ 3 (ceiling (integer-length data) 3)))
+                                   (cons
+                                    (let ((sum 3))
+                                      (do ((rest data (cdr rest)))
+                                          ((atom rest)
+                                           (when rest (error "NOTIFY cannot send a dotted list"))
+                                           sum)
+                                        (incf sum (octets (car rest)))
+                                        (when (> sum limit)
+                                          (error "NOTIFY: the data takes more than ~D octets" limit)))))
+                                   (t (error "NOTIFY sends strings, integers, keywords, T, NIL and lists of them, not a ~S"
+                                             (type-of data))))))
+                        (let* ((kind (string kind))
+                               (message (list :image kind data))
+                               (connections '()))
+                          (when (> (octets message) limit)
+                            (error "NOTIFY: the data takes more than ~D octets" limit))
+                          (do-symbols (symbol home)
+                            (when (get symbol 'repl-protocol-listener)
+                              (pushnew (get symbol 'repl-protocol-connection) connections)))
+                          (dolist (connection connections (length connections))
+                            (let ((*emacs-connection* connection) (*send-counter* 0))
+                              (send-to-remote-channel "repl-protocol" message)))))))
+              (export notify package)
+              "REPL-PROTOCOL.IMAGE:NOTIFY"))
            ;; connection NAME closed: its results go
            (:closed
             (let ((symbols '()))
@@ -112,9 +155,9 @@ threads on every Lisp."
               (dolist (symbol symbols) (unintern symbol home)))))))))
 
 (defun make-image-support (rpc)
-  "Server form that gives the support function's name, and defines the function
-the first time. The name follows from the code, so clients of different versions
-can share an image."
+  "→ (values form name-form). FORM gives the support function's name in the image,
+and defines the function the first time; NAME-FORM only gives the name. The name
+follows from the code, so clients of different versions can share an image."
   (let* ((code (wire-form-string (image-form rpc (image-support-code rpc))))
          (base (format nil "REPL-PROTOCOL-IMAGE-~36R" (sxhash code)))
          (name `(quote ,(wsym rpc base)))
@@ -124,9 +167,10 @@ can share an image."
                                                           (funcall ,name :closed connection)))
                      (pushnew ,hook *connection-closed-hook*)
                      ,name)))
-    (image-form rpc `(if (fboundp ,name)
-                         ,name
-                         (eval (read-from-string ,(wire-form-string (image-form rpc install))))))))
+    (values (image-form rpc `(if (fboundp ,name)
+                                 ,name
+                                 (eval (read-from-string ,(wire-form-string (image-form rpc install))))))
+            (image-form rpc name))))
 
 (defun image-call (support operation name &rest args)
   "Server form: call the support function (SUPPORT: from MAKE-IMAGE-SUPPORT)."

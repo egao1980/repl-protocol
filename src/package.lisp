@@ -140,6 +140,7 @@
    #:repl-kill-thread
    #:repl-step
    #:repl-event-listener
+   #:repl-image-events
    #:repl-open-channel
    #:repl-channel-eval
    #:repl-channel-inspect

@@ -213,6 +213,14 @@ closed); REPL-DISCONNECT sends none."))
 
 (defgeneric (setf repl-event-listener) (function connection))
 
+(defgeneric repl-image-events (connection)
+  (:documentation "Let code in the image send events to CONNECTION. → the name of
+the image's function for it, a string to put into code: called with KIND (a
+string or symbol) and DATA (a string, an integer, a keyword, T, NIL or a list of
+those) in any thread, it gives every connection that asked the event :IMAGE with
+the data (KIND DATA), KIND a string, and returns how many there are. It ends
+with the connection. Safe to call again."))
+
 ;;; Channels (several REPLs on one connection)
 
 (defgeneric repl-open-channel (connection &key package)

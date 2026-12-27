@@ -395,15 +395,18 @@ reply. Call with the lock held."
         ("CHANNEL-SEND"
          (destructuring-bind (remote-id message) (rest form)
            (let ((channel (gethash remote-id (wire-channels conn))))
-             (if channel
-                 (progn
-                   (when (and (consp message) (wire-symbol= (first message) "PROMPT"))
-                     (setf (repl-channel-package channel) (second message)))
-                   (when (and (consp message) (wire-symbol= (first message) "OPEN-DEDICATED-OUTPUT-STREAM"))
-                     (open-channel-output conn channel (second message)))
-                   (vector-push-extend message (repl-channel-inbox channel))
-                   (setf notice (list :channel (list channel message))))
-                 (push (make-instance 'repl-event :kind head :data (rest form)) (wire-events conn))))))
+             (cond (channel
+                    (when (and (consp message) (wire-symbol= (first message) "PROMPT"))
+                      (setf (repl-channel-package channel) (second message)))
+                    (when (and (consp message) (wire-symbol= (first message) "OPEN-DEDICATED-OUTPUT-STREAM"))
+                      (open-channel-output conn channel (second message)))
+                    (vector-push-extend message (repl-channel-inbox channel))
+                    (setf notice (list :channel (list channel message))))
+                   ;; #87: what the image's code told NOTIFY (IMAGE-SUPPORT-CODE)
+                   ((equal remote-id "repl-protocol")
+                    (setf notice (list :image (rest message))))
+                   (t
+                    (push (make-instance 'repl-event :kind head :data (rest form)) (wire-events conn)))))))
         ("INVALID-RPC"
          (destructuring-bind (id message) (rest form)
            (when (note-reply conn id (list :abort message))
@@ -434,6 +437,10 @@ or FORM in a call that records the thread for WIRE-REQUEST-THREAD.")
     (declare (ignore id))
     nil))
 
+(defgeneric wire-request-succeeded (connection)
+  (:documentation "A request sent as WIRE-REQUEST-FORM says was answered with a value.")
+  (:method ((connection t)) nil))
+
 (defun wire-rex (conn form &key package (thread t) (timeout *repl-timeout*))
   "Send (:emacs-rex FORM PACKAGE THREAD id) and wait.
 → (values status value): :OK value, :ABORT reason, or :DEBUG DEBUGGER-STATE when
@@ -454,7 +461,11 @@ and its reply is collected by WIRE-AWAIT after a restart."
              (setf sent t))
         (unless sent
           (bt2:with-lock-held ((wire-lock conn)) (remhash id (wire-pending conn))))))
-    (wire-await conn id :timeout timeout :serial serial :thread thread)))
+    (multiple-value-bind (status value)
+        (wire-await conn id :timeout timeout :serial serial :thread thread)
+      (when (and (eq status :ok) (eq thread t))
+        (wire-request-succeeded conn))
+      (values status value))))
 
 (defun wire-await (conn id &key (timeout *repl-timeout*) (serial nil) (resumed nil) (trigger nil) (thread t))
   "Wait for the reply to request ID, or for a new debugger level entered while
