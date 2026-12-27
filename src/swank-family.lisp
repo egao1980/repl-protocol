@@ -15,12 +15,19 @@
           :documentation "Tells this connection's results in the image from another's.")
    (image-support :accessor connection-image-support
                   :documentation "MAKE-IMAGE-SUPPORT's form for this server.")
+   (image-support-name :accessor connection-image-support-name
+                       :documentation "The form that takes its place once the image has the code.")
    (image-implementation :initform :unknown :accessor connection-image-implementation
                          :documentation "IMAGE-IMPLEMENTATION's answer, once asked."))
   (:documentation "A wire connection to a Swank-like server."))
 
 (defmethod initialize-instance :after ((conn swank-family-connection) &key)
-  (setf (connection-image-support conn) (make-image-support (wire-connection-rpc-package conn))))
+  (setf (values (connection-image-support conn) (connection-image-support-name conn))
+        (make-image-support (wire-connection-rpc-package conn))))
+
+(defmethod wire-request-succeeded ((conn swank-family-connection))
+  ;; the image has the code now, so its name is enough: 12 KB less per use
+  (setf (connection-image-support conn) (connection-image-support-name conn)))
 
 (defmethod repl-concurrent-p ((conn swank-family-connection))
   ;; each request runs in its own image thread and its reply comes by id; an
@@ -384,6 +391,11 @@ and keeps its values for REPL-INSPECT-RESULT under ID."
     (repl-inspect conn (format nil "(cl:nth ~D (cl:symbol-value (cl:find-symbol ~S ~S)))"
                                index (plain-string (result-name conn id))
                                (plain-string (wire-connection-rpc-package conn))))))
+
+(defmethod repl-image-events ((conn swank-family-connection))
+  (wire-call conn (image-call (connection-image-support conn) :listen
+                              (format nil "REPL-PROTOCOL-LISTENER-~A" (connection-token conn))
+                              (reply-text-limit))))
 
 (defun compile-buffer (conn filename)
   "The buffer name for a compile request of code from FILENAME (a string or NIL).
@@ -844,7 +856,7 @@ tears the channel down; Slynk cannot tear down two at once (#100)."
     :describe :documentation :arglist :completions :apropos :find-definitions
     :xref :macroexpand
     :trace-function
-    :threads :kill-thread))
+    :threads :kill-thread :image-events))
 
 (defparameter *stepping-implementations* '("SBCL" "Miser")
   "Images whose Swank / Slynk backend steps (SLDB-STEP-INTO and the rest). In

@@ -57,7 +57,8 @@
     ;; runtime
     (:threads "List threads, jobs or workers" repl-list-threads)
     (:kill-thread "Stop one of them" repl-kill-thread)
-    (:channels "Several REPLs on one connection" repl-open-channel))
+    (:channels "Several REPLs on one connection" repl-open-channel)
+    (:image-events "Code in the image sends the client events" repl-image-events))
   "Known capabilities: (KEYWORD DESCRIPTION . OPERATIONS). OPERATIONS are the
 protocol functions that need the capability; a capability without operations
 describes behaviour.")
@@ -149,5 +150,7 @@ keys), :NONE, or the number of optional parameters."
 (define-unsupported repl-open-channel 0)
 (define-unsupported repl-trace 1)
 (define-unsupported repl-untrace 1)
+
+(define-unsupported repl-image-events 0 :none)
 
 (defmethod repl-indentation ((connection repl-connection)) '())

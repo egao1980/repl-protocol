@@ -13,7 +13,13 @@
 
 (defvar *thread-id* nil)
 
+(defvar *send-counter*)
+
 (defun current-thread-id () *thread-id*)
+
+(defun send-to-remote-channel (id message)
+  "A connection is (:connection SEND)."
+  (funcall (second *emacs-connection*) (list :channel-send id message)))
 
 (defmacro with-buffer-syntax ((&optional package) &body body)
   (declare (ignore package))
@@ -49,21 +55,22 @@
       (write-message stream (list :return value id)))))
 
 (defun evaluating-server-loop (stream)
-  (let ((lock (bt2:make-lock)) (connection (list :connection)) (threads '()))
-    (loop for message = (handler-case (read-message stream)
-                          ((or repl-error stream-error) () nil))
-          while message
-          do (when (string= (symbol-name (first message)) "EMACS-REX")
-               (destructuring-bind (form package thread id) (rest message)
-                 (declare (ignore thread))
-                 (push (bt2:make-thread
-                        (lambda () (evaluate-request stream lock connection form package id))
-                        :name "fake image worker")
-                       threads)))
-             (when (string= (symbol-name (first message)) "EMACS-INTERRUPT")
-               (push (second message) *interrupted*)))
-    (mapc #'bt2:join-thread threads)
-    (dolist (hook repl-protocol/fake-image:*connection-closed-hook*) (funcall hook connection))))
+  (let ((lock (bt2:make-lock)) (threads '()))
+    (let ((connection (list :connection (lambda (event) (bt2:with-lock-held (lock) (write-message stream event))))))
+      (loop for message = (handler-case (read-message stream)
+                            ((or repl-error stream-error) () nil))
+                while message
+                do (when (string= (symbol-name (first message)) "EMACS-REX")
+                     (destructuring-bind (form package thread id) (rest message)
+                       (declare (ignore thread))
+                       (push (bt2:make-thread
+                              (lambda () (evaluate-request stream lock connection form package id))
+                              :name "fake image worker")
+                             threads)))
+                   (when (string= (symbol-name (first message)) "EMACS-INTERRUPT")
+                     (push (second message) *interrupted*)))
+      (mapc #'bt2:join-thread threads)
+      (dolist (hook repl-protocol/fake-image:*connection-closed-hook*) (funcall hook connection)))))
 
 (defun call-with-evaluating-server (count function)
   "Call FUNCTION with COUNT connections to one evaluating server."
@@ -166,6 +173,45 @@
          (testing "a request over the limit is refused before it is sent"
            (ok (signals (repl-eval conn (make-string 20001 :initial-element #\Space)) 'repl-protocol-error)))
          (ok (equal (eval-result-values (repl-eval conn "(+ 1 2)")) '("3"))))))))
+
+(deftest image-tells-the-connections-that-asked
+  ;; #87
+  (call-with-evaluating-server
+   3
+   (lambda (one two gone)
+     (let ((seen-one '()) (seen-two '()))
+       (setf (repl-event-listener one) (lambda (kind data) (push (list kind data) seen-one))
+             (repl-event-listener two) (lambda (kind data) (push (list kind data) seen-two)))
+       (flet ((tell (conn code)
+                (eval-result-values (repl-eval conn (format nil "(repl-protocol.image:notify ~A)" code)))))
+         (repl-image-events one)
+         (ok (equal (tell two "\"run\" '(7 \"done\" :ok nil)") '("1")) "only those that asked")
+         (repl-image-events two)
+         (repl-image-events two)
+         (ok (equal (tell two "'commit 8") '("2")) "each once")
+         (repl-image-events gone)
+         (wire-close gone)
+         (ok (loop repeat 100 thereis (equal (tell one "\"later\" t") '("2")) do (sleep 0.05))
+             "a closed connection is told nothing")
+         (testing "data that would not read back is refused, and the connection goes on"
+           (dolist (data '("(vector 1)" "'(1 . 2)" "'cl-user::foo" "1.5"))
+             (ok (eval-result-aborted-p (repl-eval one (format nil "(repl-protocol.image:notify \"x\" ~A)" data)))
+                 data)))
+         (testing "so is data larger than a message"
+           (let ((repl-protocol::*message-limit* 20000))
+             (repl-image-events one)
+             (ok (eval-result-aborted-p
+                  (repl-eval one "(repl-protocol.image:notify \"x\" (make-string 19000 :initial-element #\\a))")))))
+         (ok (equal (first (last seen-one)) '(:image ("run" (7 "done" :ok nil)))))
+         (ok (equal (first (last seen-two)) '(:image ("COMMIT" 8)))))))))
+
+(deftest support-code-is-sent-once
+  (call-with-evaluating-server
+   1
+   (lambda (conn)
+     (repl-eval conn "1")
+     (let ((repl-protocol::*message-limit* 2500))
+       (ok (equal (eval-result-values (repl-eval conn "(+ 1 2)")) '("3")))))))
 
 (deftest interrupt-names-its-request
   ;; #93: the server is asked for the request's own thread, not its newest

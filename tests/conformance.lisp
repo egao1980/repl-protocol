@@ -53,6 +53,8 @@
 ;;;   :completions (PREFIX NAME)  :apropos (PATTERN NAME)
 ;;;   :macroexpand (CODE EXPECT)
 ;;;   :trace (NAME CALL-CODE EXPECT)   EXPECT shows in output or :TRACE events
+;;;   :image-event (FUNCTION DATA)     FUNCTION: the name from REPL-IMAGE-EVENTS → code
+;;;                                    that sends "first" with DATA, "second" with NIL
 ;;; Every DEBUGGER-STATE must offer a restart whose name contains ABORT.
 
 (defun result-text (result)
@@ -247,6 +249,7 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
                 (ok (eq :ok (concurrent-eval-ok conn concurrent 4000)) "the session works after the restarts")))))))))
 
 (defun unsupported-probes (conn)
+  "((CAPABILITY FUNCTION) …): FUNCTION calls an operation that needs CAPABILITY."
   `((:interrupt ,(lambda () (repl-interrupt conn)))
     (:load-unit ,(lambda () (repl-load-system conn "conformance-none")))
     (:compile-string ,(lambda () (repl-compile-string conn "1")))
@@ -274,7 +277,8 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
     (:trace-function ,(lambda () (repl-trace conn "x")))
     (:threads ,(lambda () (repl-list-threads conn)))
     (:kill-thread ,(lambda () (repl-kill-thread conn 0)))
-    (:channels ,(lambda () (repl-open-channel conn)))))
+    (:channels ,(lambda () (repl-open-channel conn)))
+    (:image-events ,(lambda () (repl-image-events conn)))))
 
 (defun run-capability-conformance (conn phrases)
   "Rove checks for every capability CONN reports, plus REPL-NOT-SUPPORTED for the rest. PHRASES is a plist of runtime source snippets (see *LISP-PHRASES*)."
@@ -490,6 +494,21 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
                        (ok (search expect (format nil "~A ~A ~{~A~^ ~}" (result-text r) (repl-output conn) traced)
                                    :test #'char-equal))))
                 (setf (repl-event-listener conn) before))))))
+      (when (and (has :image-events) (phrase :image-event))
+        (testing "image events"
+          (destructuring-bind (code data) (phrase :image-event)
+            (let ((seen '()) (before (repl-event-listener conn)) (notify (repl-image-events conn)))
+              (ok (stringp notify))
+              (ok (equal notify (repl-image-events conn)) "asked again")
+              (setf (repl-event-listener conn)
+                    (lambda (kind data) (when (eq kind :image) (push data seen))))
+              (unwind-protect
+                   (progn
+                     (repl-eval conn (funcall code notify))
+                     (loop repeat 100 until (rest seen) do (sleep 0.05))
+                     (ok (equal (reverse seen) (list (list "first" data) (list "second" nil)))
+                         "each event once, in order"))
+                (setf (repl-event-listener conn) before))))))
       (when (phrase :concurrent)
         (settle)
         (run-concurrency-conformance conn phrases))
@@ -529,7 +548,11 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
         (lambda (i)
           (list (format nil "(progn (princ \"c~D-out\") (* ~D 7))" i i)
                 (format nil "~D" (* i 7))
-                (format nil "c~D-out" i))))
+                (format nil "c~D-out" i)))
+        :image-event
+        (list (lambda (notify)
+                (format nil "(progn (~A \"first\" '(1 \"two\" (:three nil t))) (~:*~A \"second\" nil))" notify))
+              '(1 "two" (:three nil t))))
   "Phrases for a Common Lisp image.")
 
 (defun sbcl-image-p (conn)
