@@ -250,6 +250,14 @@ character takes 10 s for 15 MB on ABCL (#50)."
            (setf start (1+ escape)))
   (write-char #\" stream))
 
+(defun write-wire-character (character stream)
+  "Print CHARACTER so that every Lisp reads it: a visible one as itself, others by
+name. PRIN1 with *PRINT-READABLY* gives SBCL's own names, #\\QUOTATION_MARK (#105)."
+  (write-string "#\\" stream)
+  (if (and (graphic-char-p character) (char/= character #\Space))
+      (write-char character stream)
+      (write-string (char-name character) stream)))
+
 (defun write-wire-form (form stream)
   "Print FORM for the image. Only lists, strings, numbers, characters, NIL,
 T, keywords and WIRE-SYMBOLs are allowed."
@@ -259,7 +267,7 @@ T, keywords and WIRE-SYMBOLs are allowed."
         ((integerp form) (format stream "~D" form))
         ((or (rationalp form) (floatp form))
          (let ((*read-default-float-format* 'single-float)) (prin1 form stream)))
-        ((characterp form) (let ((*print-readably* t)) (prin1 form stream)))
+        ((characterp form) (write-wire-character form stream))
         ((keywordp form) (write-char #\: stream) (write-symbol-name (symbol-name form) stream))
         ((wire-symbol-p form)
          (cond ((null (wire-symbol-package form)) (write-string "#:" stream))

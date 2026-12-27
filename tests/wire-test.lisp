@@ -44,6 +44,14 @@
   (ok (string= (wire-form-string '(1 . 2)) "(1 . 2)"))
   (ok (signals (wire-form-string (list 'cl-user::not-a-keyword)) 'repl-protocol-error)))
 
+(deftest characters-have-names-every-lisp-knows
+  ;; #105
+  (let ((characters (list #\" #\\ #\a #\Z #\( #\) #\; #\| #\Space #\Newline #\Tab #\Return (code-char 233))))
+    (ok (string-equal (wire-form-string (subseq characters 0 12))
+                      "(#\\\" #\\\\ #\\a #\\Z #\\( #\\) #\\; #\\| #\\Space #\\Newline #\\Tab #\\Return)"))
+    (ok (equal (read-wire-form (wire-form-string characters)) characters))
+    (ok (equal (read-from-string (wire-form-string characters)) characters))))
+
 (deftest round-trip
   (let ((form (list :a "λ unicode" 42 (wsym "SWANK" "X") (list (list "nested") :b) nil)))
     (ok (equalp (read-wire-form (wire-form-string form)) form))))

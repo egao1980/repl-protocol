@@ -41,7 +41,7 @@ Measured capability matrix and a recorded run: [cl-stack-demos `harness/repl`](h
   - `repl-interrupt conn :request r` interrupts the request with id `r` (`repl-timeout-request`), or the one that thread `r` waits for, and no other. NIL when it is not running. The `interrupt` restart of `repl-timeout` does the same (#93).
   - A message holds 16 MB. Output and values over that are cut in the image, with a note; a larger request signals `repl-protocol-error` and the connection stays usable (#95).
   - A failing `wire-prompt-function` or `wire-read-string-function` answers with the default, with a warning (#96).
-  - Logs go through [`log-protocol`](https://github.com/egao1980/log-protocol): info for spawn, connect and close with its reason; debug for each request (`:request` id, operation, outcome, ms); warnings for errors that do not reach the caller. No source text or values (#99).
+  - Logs go through [`log-protocol`](https://github.com/egao1980/log-protocol): all at debug level: spawn, connect, close with its reason, each request (`:request` id, operation, outcome, ms); warnings for errors that do not reach the caller. No source text or values (#99).
 - **Inspector and debugger turns (0.12.0, #63).** The inspector is one per connection, so inspector calls (`repl-inspect`, `repl-inspect-result`, `repl-inspect-part`, `repl-inspector-action`, `repl-inspector-pop`, `repl-inspector-next`) take turns on every connection too. A sequence that must not interleave with other threads holds the turn with `with-repl-turn`; this thread's own calls inside go ahead:
 
   ```lisp

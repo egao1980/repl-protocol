@@ -60,19 +60,21 @@
                             do (ok (equal value (field record key))))))
            (ok (signals (wire-rex conn (list (wsym "T" "HANGUP")) :timeout 10) 'repl-connection-error))
            (let ((record (first (logged log "repl closed by the image"))))
-             (ok (eq :info (first record)))
+             (ok (eq :debug (first record)))
              (ok (stringp (field record :reason))))))
        (ok (null (logged log "repl closed" 0)) "closed once")))))
 
-(deftest info-level-shows-no-requests
+(deftest nothing-is-logged-by-default
+  ;; the client of a stdio server reads its stderr; the caller knows of a closed
+  ;; connection from the :CLOSED event (#105)
   (let ((log (make-instance 'recording-log)))
     (call-with-log
      log :info
      (lambda ()
        (with-fake-server (conn)
-         (ok (wire-rex conn (list (wsym "T" "VALUES")) :timeout 10)))
-       (ok (equal (mapcar #'second (reverse (recording-records log)))
-                  '("repl connected" "repl closed")))))))
+         (ok (wire-rex conn (list (wsym "T" "VALUES")) :timeout 10))
+         (ok (signals (wire-rex conn (list (wsym "T" "HANGUP")) :timeout 10) 'repl-connection-error)))
+       (ok (null (recording-records log)))))))
 
 (deftest swallowed-error-is-a-warning-while-connected
   (let ((log (make-instance 'recording-log)))
