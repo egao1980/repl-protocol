@@ -319,6 +319,17 @@ prompt function."
                                    (equal (restart-info-description a) (restart-info-description b))))
                 before after))))
 
+(defun note-reply (conn id reply)
+  "Keep REPLY for whoever waits for request ID. Nobody waits for an abandoned
+request (its caller timed out and unwound), and a request sent without waiting,
+as a restart is, has no entry: those replies are dropped. → true for a late
+reply. Call with the lock held."
+  (let ((state (first (gethash id (wire-pending conn)))))
+    (if (member state '(nil :abandoned))
+        (remhash id (wire-pending conn))
+        (setf (gethash id (wire-pending conn)) reply))
+    (eq state :abandoned)))
+
 (defun dispatch-event (conn form)
   (let ((head (event-head form))
         (notice nil)
@@ -327,17 +338,10 @@ prompt function."
       (alexandria:switch (head :test #'equal)
         ("RETURN"
          (destructuring-bind (value id) (rest form)
-           ;; nobody waits for an abandoned request (its caller timed out and
-           ;; unwound): drop the reply instead of keeping it forever
-           ;; (a request sent without waiting, as a restart is, has no entry)
-           (let ((state (first (gethash id (wire-pending conn)))))
-             (when (eq state :abandoned) (setf late id))
-             (if (member state '(nil :abandoned))
-                 (remhash id (wire-pending conn))
-                 (setf (gethash id (wire-pending conn))
-                       (if (and (consp value) (wire-symbol= (first value) "OK"))
-                           (list :ok (second value))
-                           (list :abort (and (consp value) (second value)))))))))
+           (when (note-reply conn id (if (and (consp value) (wire-symbol= (first value) "OK"))
+                                         (list :ok (second value))
+                                         (list :abort (and (consp value) (second value)))))
+             (setf late id))))
         ("DEBUG"
          (let* ((state (parse-debugger-event conn form))
                 (old (find-if (lambda (d) (and (equal (debugger-state-thread d) (debugger-state-thread state))
@@ -402,7 +406,8 @@ prompt function."
                  (push (make-instance 'repl-event :kind head :data (rest form)) (wire-events conn))))))
         ("INVALID-RPC"
          (destructuring-bind (id message) (rest form)
-           (setf (gethash id (wire-pending conn)) (list :abort message))))
+           (when (note-reply conn id (list :abort message))
+             (setf late id))))
         (t (push (make-instance 'repl-event :kind head :data (rest form)) (wire-events conn))))
       (bt2:condition-broadcast (wire-cv conn)))
     (when late (wire-log :debug conn "late reply dropped" :request late))

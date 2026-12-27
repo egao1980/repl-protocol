@@ -392,6 +392,12 @@
             do (sleep 0.02))
       (ok (null (gethash id (repl-protocol::wire-pending conn)))))))
 
+(deftest refused-request-nobody-waits-for-is-dropped
+  ;; Swank answers a request for a thread that ended with :INVALID-RPC
+  (with-fake-server (conn)
+    (repl-protocol::dispatch-event conn (list :invalid-rpc 4711 "Thread not found"))
+    (ok (zerop (hash-table-count (repl-protocol::wire-pending conn))))))
+
 (deftest abandoned-request-can-be-reclaimed
   (with-fake-server (conn)
     (ok (signals (wire-rex conn (list (wsym "T" "LATE")) :timeout 0.1) 'repl-timeout))
