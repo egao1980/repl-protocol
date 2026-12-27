@@ -242,7 +242,8 @@ before the thread was resumed; TRIGGER, the request that resumed it (WIRE-AWAIT)
                      #'identity)))
     (if request
         (multiple-value-bind (status value)
-            (wire-await conn request :serial serial :resumed state :trigger trigger)
+            (wire-await conn request :serial serial :resumed state :trigger trigger
+                                     :thread (debugger-state-thread state))
           (unless (eq status :debug)
             (bt2:with-lock-held ((wire-lock conn))
               (remhash request (connection-parsers conn))))
@@ -321,6 +322,21 @@ returned from a frame, #25) gives what the interrupted request returns next."
 (defun result-name (conn id)
   "Name of the symbol that holds evaluation ID's values in the image."
   (format nil "REPL-PROTOCOL-RESULT-~A-~D" (connection-token conn) id))
+
+(defun request-name (conn id)
+  "Name of the symbol that holds request ID's thread in the image."
+  (format nil "REPL-PROTOCOL-REQUEST-~A-~D" (connection-token conn) id))
+
+(defmethod wire-request-form ((conn swank-family-connection) id form)
+  (image-call (connection-image-support conn) :run (request-name conn id) form))
+
+(defmethod wire-request-thread ((conn swank-family-connection) id)
+  (handler-case
+      (multiple-value-bind (status thread)
+          (wire-rex conn (image-call (connection-image-support conn) :thread (request-name conn id))
+                    :timeout 5)
+        (and (eq status :ok) thread))
+    (repl-error () nil)))
 
 (defun note-evaluation (conn)
   "→ (values id forgotten): the ID of a new evaluation, and the ids whose results

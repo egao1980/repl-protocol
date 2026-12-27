@@ -31,8 +31,8 @@
              :documentation "True once the socket has been shut down and closed.")
    (close-reason :initform nil :accessor wire-close-reason)
    (reader :initform nil :accessor wire-reader-thread)
-   (last-thread :initform t :accessor wire-last-thread
-                :documentation "Thread designator of the last request's debugger, for interrupts.")
+   (waits :initform '() :accessor wire-waits
+          :documentation "One (REQUEST-ID CLIENT-THREAD IMAGE-THREAD) per running WIRE-AWAIT, newest first.")
    (read-string-function :initarg :read-string-function :initform (constantly "")
                          :accessor wire-read-string-function
                          :documentation "Called with (thread tag) when the image reads *standard-input*.")
@@ -301,7 +301,6 @@ prompt function."
                         (cons state (remove-if (lambda (d) (and (equal (debugger-state-thread d) (debugger-state-thread state))
                                                                 (>= (debugger-state-level d) (debugger-state-level state))))
                                                (wire-debuggers conn))))))
-           (setf (wire-last-thread conn) (debugger-state-thread state))
            (incf (wire-debug-serial conn))
            (setf notice (list :debug state))))
         ("DEBUG-RETURN"
@@ -361,6 +360,19 @@ prompt function."
   (bt2:with-lock-held ((wire-lock conn))
     (first (wire-debuggers conn))))
 
+(defgeneric wire-request-form (connection id form)
+  (:documentation "What request ID sends to evaluate FORM in a new thread of the image: FORM,
+or FORM in a call that records the thread for WIRE-REQUEST-THREAD.")
+  (:method ((connection t) id form)
+    (declare (ignore id))
+    form))
+
+(defgeneric wire-request-thread (connection id)
+  (:documentation "The image thread that runs request ID now, or NIL when the image knows none.")
+  (:method ((connection t) id)
+    (declare (ignore id))
+    nil))
+
 (defun wire-rex (conn form &key package (thread t) (timeout *repl-timeout*))
   "Send (:emacs-rex FORM PACKAGE THREAD id) and wait.
 → (values status value): :OK value, :ABORT reason, or :DEBUG DEBUGGER-STATE when
@@ -375,34 +387,70 @@ and its reply is collected by WIRE-AWAIT after a restart."
           (values id (wire-debug-serial conn))))
     (let ((sent nil))
       (unwind-protect
-           (progn (wire-send conn (list :emacs-rex form (or package "COMMON-LISP-USER") thread id))
+           (progn (wire-send conn (list :emacs-rex (if (eq thread t) (wire-request-form conn id form) form)
+                                        (or package "COMMON-LISP-USER") thread id))
              (setf sent t))
         (unless sent
           (bt2:with-lock-held ((wire-lock conn)) (remhash id (wire-pending conn))))))
-    (wire-await conn id :timeout timeout :serial serial)))
+    (wire-await conn id :timeout timeout :serial serial :thread thread)))
 
-(defun wire-await (conn id &key (timeout *repl-timeout*) (serial nil) (resumed nil) (trigger nil))
+(defun wire-await (conn id &key (timeout *repl-timeout*) (serial nil) (resumed nil) (trigger nil) (thread t))
   "Wait for the reply to request ID, or for a new debugger level entered while
 ID is pending in the debugged thread (another request's debugger, or one in a
 thread with no request, does not end the wait). RESUMED is the level the
 request was resumed from: the image sending it again (#45) ends the wait only
 once request TRIGGER (what resumed it) has its reply, its abort back to that
-level; a re-send left over from an earlier abort does not. If the wait is left
+level; a re-send left over from an earlier abort does not. THREAD is the image
+thread the request runs in, T when only the image knows. If the wait is left
 without a reply (a REPL-TIMEOUT handler unwound), the request is marked
 abandoned and its late reply is dropped; waiting on it again reclaims it."
   (let ((deadline (and timeout (deadline-after timeout)))
         (serial (or serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn))))
+        (wait (list id (bt2:current-thread) thread))
         (finished nil))
     (bt2:with-lock-held ((wire-lock conn))
+      (push wait (wire-waits conn))
       (when (eq (first (gethash id (wire-pending conn))) :abandoned)
         (setf (gethash id (wire-pending conn)) (list :waiting))))
     (unwind-protect
          (multiple-value-prog1 (await-loop conn id deadline serial timeout resumed trigger)
            (setf finished t))
-      (unless finished
-        (bt2:with-lock-held ((wire-lock conn))
-          (when (eq (first (gethash id (wire-pending conn))) :waiting)
-            (setf (gethash id (wire-pending conn)) (list :abandoned))))))))
+      (bt2:with-lock-held ((wire-lock conn))
+        (setf (wire-waits conn) (remove wait (wire-waits conn) :test #'eq))
+        (when (and (not finished) (eq (first (gethash id (wire-pending conn))) :waiting))
+          (setf (gethash id (wire-pending conn)) (list :abandoned)))))))
+
+(defun wire-interrupt (conn thread)
+  "Interrupt THREAD of the image; T is the server's newest request thread. → T"
+  (wire-send conn (list :emacs-interrupt thread))
+  t)
+
+(defun request-running-p (conn id)
+  "True while request ID has no reply."
+  (bt2:with-lock-held ((wire-lock conn))
+    (member (first (gethash id (wire-pending conn))) '(:waiting :abandoned))))
+
+(defun request-image-thread (conn id)
+  "What :EMACS-INTERRUPT takes to reach running request ID, or NIL."
+  (destructuring-bind (&optional thread alone)
+      (bt2:with-lock-held ((wire-lock conn))
+        (list (third (assoc id (wire-waits conn)))
+              (= 1 (hash-table-count (wire-pending conn)))))
+    (cond ((and thread (not (eq thread t))) thread)
+          ;; the server's newest thread is the only request's own
+          (alone t)
+          (t (wire-request-thread conn id)))))
+
+(defun interrupt-request (conn id &optional (seconds 5))
+  "Interrupt the image thread that runs request ID, and no other (#93). → T, or
+NIL when it is not running or the image does not name its thread within SECONDS
+(it may not have started the request yet)."
+  (loop with deadline = (deadline-after seconds)
+        while (request-running-p conn id)
+        do (let ((thread (request-image-thread conn id)))
+             (when thread (return (wire-interrupt conn thread)))
+             (when (>= (get-internal-real-time) deadline) (return nil))
+             (sleep 0.05))))
 
 (defun await-loop (conn id deadline serial timeout &optional resumed trigger)
   (let ((serial serial))
@@ -447,7 +495,7 @@ abandoned and its late reply is dropped; waiting on it again reclaims it."
                (setf deadline (and timeout (deadline-after timeout))))
              (interrupt ()
                :report "Interrupt the request in the image"
-               (wire-send conn (list :emacs-interrupt t))
+               (interrupt-request conn id)
                (setf deadline (and timeout (deadline-after timeout))))))
           (t (return (values status value))))))))
 
@@ -493,10 +541,14 @@ a debugger entry returns the DEBUGGER-STATE as the value."
   (bt2:with-lock-held ((wire-lock conn))
     (copy-list (wire-indentation conn))))
 
-(defmethod repl-interrupt ((conn wire-connection) &key thread)
-  ;; T asks the server for its most recent worker thread.
-  (wire-send conn (list :emacs-interrupt (or thread t)))
-  t)
+(defmethod repl-interrupt ((conn wire-connection) &key thread request)
+  (if request
+      (let ((id (if (integerp request)
+                    request
+                    (first (bt2:with-lock-held ((wire-lock conn))
+                             (find request (wire-waits conn) :key #'second))))))
+        (and id (interrupt-request conn id)))
+      (wire-interrupt conn (or thread t))))
 
 (defun kill-image (process)
   "Force-kill a spawned image PROCESS and its descendants. A launcher may run

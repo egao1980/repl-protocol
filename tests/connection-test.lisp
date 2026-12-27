@@ -2,6 +2,12 @@
 
 ;;; A scripted in-process server speaking the Swank framing.
 
+(defun requested-form (form)
+  "What a request evaluates, out of the call that records its thread (#93)."
+  (if (eq (third form) :run)
+      (let ((quoted (fifth form))) (if (consp quoted) (second quoted) quoted))
+      form))
+
 (defun fake-server-loop (stream)
   (let ((pending-debug nil) (drops 3))
     (loop
@@ -14,6 +20,7 @@
             ((string= head "EMACS-REX")
              (destructuring-bind (form package thread id) (rest msg)
                (declare (ignore package))
+               (setf form (requested-form form))
                (let ((op (repl-protocol::symbol-name-of (first form))))
                  (cond ((string= op "ECHO") (send (list :return (list :ok (second form)) id)))
                        ((eql 0 (search "CONNECTION-INFO-" op))

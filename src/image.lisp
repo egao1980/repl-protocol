@@ -83,6 +83,16 @@ threads on every Lisp."
                                            text))
                                        vals))))
                   (unless done (forget name))))))
+           ;; NAME FORM: evaluate FORM; meanwhile NAME's value is this thread's id (#93)
+           (:run
+            (let ((symbol (intern name home)))
+              (set symbol (current-thread-id))
+              (unwind-protect (eval (first args))
+                (forget name))))
+           ;; the id of the thread that runs request NAME, or NIL
+           (:thread
+            (let ((symbol (find-symbol name home)))
+              (and symbol (boundp symbol) (symbol-value symbol))))
            ;; connection NAME closed: its results go
            (:closed
             (let ((symbols '()))

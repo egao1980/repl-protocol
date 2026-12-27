@@ -4,12 +4,16 @@
 
 (defpackage #:repl-protocol/fake-image
   (:use #:cl)
-  (:export #:*emacs-connection* #:*connection-closed-hook* #:init-inspector))
+  (:export #:*emacs-connection* #:*connection-closed-hook* #:init-inspector #:*thread-id*))
 
 (in-package #:repl-protocol/fake-image)
 
 (defvar *emacs-connection* nil)
 (defvar *connection-closed-hook* '())
+
+(defvar *thread-id* nil)
+
+(defun current-thread-id () *thread-id*)
 
 (defmacro with-buffer-syntax ((&optional package) &body body)
   (declare (ignore package))
@@ -26,9 +30,12 @@
   (ecase operation
     (:init-inspector (wsym "REPL-PROTOCOL/FAKE-IMAGE" "INIT-INSPECTOR"))))
 
+(defvar *interrupted* '() "Threads the server was asked to interrupt, newest first.")
+
 (defun evaluate-request (stream lock connection form package id)
   (let* ((value (handler-case
                     (let ((repl-protocol/fake-image:*emacs-connection* connection)
+                          (repl-protocol/fake-image:*thread-id* (+ 1000 id))
                           (*package* (find-package package)))
                       (list :ok (eval (read-from-string (wire-form-string form)))))
                   (error (e) (list :abort (princ-to-string e))))))
@@ -46,7 +53,9 @@
                  (push (bt2:make-thread
                         (lambda () (evaluate-request stream lock connection form package id))
                         :name "fake image worker")
-                       threads))))
+                       threads)))
+             (when (string= (symbol-name (first message)) "EMACS-INTERRUPT")
+               (push (second message) *interrupted*)))
     (mapc #'bt2:join-thread threads)
     (dolist (hook repl-protocol/fake-image:*connection-closed-hook*) (funcall hook connection))))
 
@@ -151,3 +160,44 @@
          (testing "a request over the limit is refused before it is sent"
            (ok (signals (repl-eval conn (make-string 20001 :initial-element #\Space)) 'repl-protocol-error)))
          (ok (equal (eval-result-values (repl-eval conn "(+ 1 2)")) '("3"))))))))
+
+(deftest interrupt-names-its-request
+  ;; #93: the server is asked for the request's own thread, not its newest
+  (call-with-evaluating-server
+   1
+   (lambda (conn)
+     (flet ((start (code &rest options)
+              (bt2:make-thread (lambda () (apply #'repl-eval conn code options)) :name "caller"))
+            (thread-of (thread) (first (eval-result-values (bt2:join-thread thread)))))
+       (let ((code "(progn (sleep 1.5) (repl-protocol/fake-image::current-thread-id))"))
+         (testing "by the thread that waits, and by the id"
+           (setf *interrupted* '())
+           (let ((slow (start code)))
+             (sleep 0.3)
+             (let ((other (start code)))
+               (sleep 0.3)
+               (ok (repl-interrupt conn :request slow))
+               (ok (repl-interrupt conn :request 1))
+               (sleep 0.2)
+               (let ((id (thread-of slow)))
+                 (ok (equal (mapcar #'princ-to-string *interrupted*) (list id id)))
+                 (ok (not (equal id (thread-of other)))))
+               (ok (null (repl-interrupt conn :request slow)) "a request that is over"))))
+         (testing "the restart of a timeout"
+           (setf *interrupted* '())
+           (let ((slow (bt2:make-thread
+                        (lambda ()
+                          (handler-bind ((repl-timeout (lambda (c)
+                                                         (declare (ignore c))
+                                                         (invoke-restart 'interrupt))))
+                            (repl-eval conn code :timeout 1)))
+                        :name "caller")))
+             (sleep 0.3)
+             (let ((other (start code)) (id (thread-of slow)))
+               (bt2:join-thread other)
+               (ok (equal (mapcar #'princ-to-string *interrupted*) (list id))))))
+         (testing "without :REQUEST: the server's newest"
+           (setf *interrupted* '())
+           (ok (repl-interrupt conn))
+           (repl-eval conn "1")
+           (ok (equal *interrupted* '(t)))))))))

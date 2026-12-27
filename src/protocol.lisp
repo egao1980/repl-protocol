@@ -71,7 +71,14 @@ debugger, with the stopped thread's dynamic bindings; the Swank family
 honors it, a backend without threads ignores it."))
 
 (defgeneric repl-interrupt (connection &key thread)
-  (:documentation "Interrupt THREAD (default: the one running the last request)."))
+  (:documentation "Interrupt THREAD of the session (default: the one running the last request).
+:REQUEST in place of THREAD names one request: its id (REPL-TIMEOUT-REQUEST), or
+the thread of this Lisp that waits for its reply. Then nothing else is
+interrupted, and the answer is NIL when that request is not running. Backends
+whose session runs one request at a time ignore :REQUEST.")
+  (:method :around ((connection repl-connection) &key thread request)
+    (declare (ignore thread request)) ; every backend takes :REQUEST
+    (call-next-method)))
 
 (defgeneric repl-compile-string (connection string &key package filename position)
   (:documentation "Compile STRING as if it were at POSITION of FILENAME. → COMPILE-RESULT.

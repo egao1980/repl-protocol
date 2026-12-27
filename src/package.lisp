@@ -16,6 +16,7 @@
    #:repl-connection-error-cause
    #:repl-timeout
    #:repl-timeout-seconds
+   #:repl-timeout-request
    #:repl-remote-error
    #:repl-remote-error-reason
    #:repl-protocol-error
