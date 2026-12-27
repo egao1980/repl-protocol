@@ -305,7 +305,7 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
       (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
 
 (defun thread-named (conn name)
-  (find name (repl-list-threads conn) :key #'thread-info-name :test #'equal))
+  (find-if (lambda (thread) (search name (or (thread-info-name thread) ""))) (repl-list-threads conn)))
 
 (defun run-extended-conformance (conn phrases settle)
   "The checks of #21, each for a phrase that a backend may leave out. SETTLE leaves
