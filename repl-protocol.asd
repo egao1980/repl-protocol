@@ -29,7 +29,7 @@
 
 (defsystem "repl-protocol/conformance"
   :description "Shared conformance suite for repl-protocol backends (needs a live session)"
-  :depends-on ("repl-protocol" (:version "rove" "0.15.1"))
+  :depends-on ("repl-protocol" "alexandria" (:version "rove" "0.15.1"))
   :pathname "tests"
   :components ((:file "conformance")))
 

@@ -38,21 +38,32 @@
 ;;;   :output (CODE EXPECT)            CODE writes EXPECT
 ;;;   :state (SET-CODE GET-CODE EXPECT) state survives between evaluations
 ;;;   :error (CODE EXPECT)             CODE fails with EXPECT in the message
+;;;   :eval-while-stopped (CODE EXPECT) CODE runs while the :error stop is open
+;;;   :continue (CODE RESTART EXPECT)  CODE stops; RESTART (part of its name) lets it
+;;;                                    finish with EXPECT
 ;;;   :long CODE                       runs 30 s or more unless interrupted
 ;;;   :context (CONTEXT CODE EXPECT)   CODE evaluated with :CONTEXT
 ;;;   :load-unit FUNCTION              (CONN DIRECTORY) → (NAME CODE EXPECT [DEFINED-NAME [LINE]]):
 ;;;                                    writes a unit under DIRECTORY; after
 ;;;                                    REPL-LOAD-SYSTEM NAME, CODE gives EXPECT;
 ;;;                                    DEFINED-NAME is found at LINE
+;;;   :reload-unit FUNCTION            (CONN DIRECTORY VERSION) → (NAME CODE EXPECT):
+;;;                                    writes the unit's VERSION, 1 and later 2
+;;;   :compile-file FUNCTION           (CONN DIRECTORY) → (PATH CODE EXPECT)
 ;;;   :redefine (DEFINE REDEFINE CALL EXPECT-1 EXPECT-2)
-;;;   :bad-code CODE                   compiles with a note or fails
+;;;   :bad-code CODE or (CODE LINE)    compiles with a note (at LINE) or fails
 ;;;   :frame-eval (CODE EXPECT)        in frame 0 of the :error stop
-;;;   :step CODE                       stops in the stepper, finishes by stepping out
-;;;   :inspect (CODE TITLE-EXPECT)
+;;;   :step CODE                       stops in the stepper, finishes by stepping out;
+;;;                                    a runtime may step from where it stopped,
+;;;                                    whatever the frame
+;;;   :inspect (CODE TITLE-EXPECT)     REPL-INSPECT
+;;;   :inspect-result (CODE TITLE-EXPECT) REPL-INSPECT-RESULT
 ;;;   :describe / :documentation / :arglist (NAME EXPECT)
 ;;;   :completions (PREFIX NAME)  :apropos (PATTERN NAME)
 ;;;   :macroexpand (CODE EXPECT)
 ;;;   :trace (NAME CALL-CODE EXPECT)   EXPECT shows in output or :TRACE events
+;;;   :trace-values (NAME CALL-CODE EXPECT …) so do the arguments and the value
+;;;   :kill-thread (CODE NAME)         CODE starts a thread NAME that would run on
 ;;;   :image-event (FUNCTION DATA)     FUNCTION: the name from REPL-IMAGE-EVENTS → code
 ;;;                                    that sends "first" with DATA, "second" with NIL
 ;;; Every DEBUGGER-STATE must offer a restart whose name contains ABORT.
@@ -280,6 +291,99 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
     (:channels ,(lambda () (repl-open-channel conn)))
     (:image-events ,(lambda () (repl-image-events conn)))))
 
+(defun call-with-unit-directory (function)
+  "Call FUNCTION with a fresh directory, deleted afterwards."
+  (let ((directory (uiop:ensure-directory-pathname
+                    (uiop:merge-pathnames*
+                     (format nil "repl-conformance-~36R/" (random (expt 36 8) (make-random-state t)))
+                     (uiop:temporary-directory)))))
+    (ensure-directories-exist directory)
+    (unwind-protect (funcall function directory)
+      (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
+
+(defun thread-named (conn name)
+  (find name (repl-list-threads conn) :key #'thread-info-name :test #'equal))
+
+(defun run-extended-conformance (conn phrases settle)
+  "The checks of #21, each for a phrase that a backend may leave out. SETTLE leaves
+every debugger level."
+  (flet ((phrase (capability key)
+           (and (repl-capability-p conn capability) (getf phrases key))))
+    (when (phrase :compile-file :compile-file)
+      (testing "compile a file"
+        (call-with-unit-directory
+         (lambda (directory)
+           (destructuring-bind (path code expect) (funcall (phrase :compile-file :compile-file) conn directory)
+             (let ((r (repl-compile-file conn path :load t)))
+               (ok (typep r 'compile-result))
+               (ok (compile-result-success-p r))
+               (ok (shows expect (repl-eval conn code)) ":LOAD defines")))))))
+    (when (phrase :reload-unit :reload-unit)
+      (testing "loading a unit again picks up its changes"
+        (call-with-unit-directory
+         (lambda (directory)
+           (dolist (version '(1 2))
+             ;; file dates may count whole seconds
+             (when (= version 2) (sleep 1.1))
+             (destructuring-bind (name code expect)
+                 (funcall (phrase :reload-unit :reload-unit) conn directory version)
+               (repl-load-system conn name)
+               (ok (shows expect (repl-eval conn code)) (format nil "version ~D" version))))))))
+    (when (phrase :inspect :inspect-result)
+      (testing "inspect an evaluation's value"
+        (destructuring-bind (code expect) (phrase :inspect :inspect-result)
+          (let ((result (repl-eval conn code)))
+            (repl-eval conn (first (getf phrases :value)))
+            (ok (search expect (inspector-view-title (repl-inspect-result conn result)) :test #'char-equal)
+                "also after another evaluation")))))
+    (when (phrase :kill-thread :kill-thread)
+      (testing "kill a thread"
+        (destructuring-bind (code name) (phrase :kill-thread :kill-thread)
+          (repl-eval conn code)
+          (let ((thread (thread-named conn name)))
+            (ok thread "it is listed")
+            (when thread
+              (repl-kill-thread conn (thread-info-index thread))
+              (ok (loop repeat 100 thereis (null (thread-named conn name)) do (sleep 0.05))
+                  "and gone after"))))))
+    (when (phrase :break-on-error :eval-while-stopped)
+      (testing "an evaluation while another one is stopped"
+        (destructuring-bind (code expect) (phrase :break-on-error :eval-while-stopped)
+          (let ((state (repl-eval conn (first (getf phrases :error)))))
+            (ok (typep state 'debugger-state))
+            (ok (shows expect (repl-eval conn code)))
+            (ok (eq state (repl-debugger-state conn)) "the stop stays")
+            (when (repl-capability-p conn :frame-source)
+              (ok (typep (repl-frame-source conn 0) '(or null source-location)) "source of a frame"))))
+        (funcall settle)))
+    (when (phrase :break-on-error :continue)
+      (testing "a restart resumes the evaluation"
+        (destructuring-bind (code restart expect) (phrase :break-on-error :continue)
+          (let* ((state (repl-eval conn code))
+                 (index (and (typep state 'debugger-state) (restart-index state restart))))
+            (ok index)
+            (when index
+              (let ((r (repl-invoke-restart conn index)))
+                (ok (and (typep r 'eval-result) (not (eval-result-aborted-p r)) (shows expect r)))))))
+        (funcall settle)))
+    (when (phrase :trace-values :trace-values)
+      (testing "trace entries carry values"
+        (destructuring-bind (name code &rest expected) (phrase :trace-values :trace-values)
+          (let ((entries '()) (before (repl-event-listener conn)))
+            (setf (repl-event-listener conn)
+                  (lambda (kind data) (when (eq kind :trace) (push (princ-to-string data) entries))))
+            (unwind-protect
+                 (progn
+                   (repl-output conn :clear t)
+                   (repl-trace conn name)
+                   (let ((r (repl-eval conn code)))
+                     (sleep 0.3)
+                     (let ((text (format nil "~A ~A ~{~A~^ ~}" (result-text r) (repl-output conn) entries)))
+                       (dolist (expect expected)
+                         (ok (search expect text) expect)))))
+              (repl-untrace conn name)
+              (setf (repl-event-listener conn) before))))))))
+
 (defun run-capability-conformance (conn phrases)
   "Rove checks for every capability CONN reports, plus REPL-NOT-SUPPORTED for the rest. PHRASES is a plist of runtime source snippets (see *LISP-PHRASES*)."
   (let* ((caps (repl-capabilities conn))
@@ -380,26 +484,21 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
 
       (when (and (has :load-unit) (phrase :load-unit))
         (testing "load a unit"
-          (let ((directory (uiop:ensure-directory-pathname
-                            (uiop:merge-pathnames*
-                             (format nil "repl-conformance-~36R/" (random (expt 36 8) (make-random-state t)))
-                             (uiop:temporary-directory)))))
-            (ensure-directories-exist directory)
-            (unwind-protect
-                 (destructuring-bind (name code expect &optional defined defined-line)
-                     (funcall (phrase :load-unit) conn directory)
-                   (ok (typep (repl-load-system conn name) 'eval-result))
-                   (ok (shows expect (repl-eval conn code)))
-                   (when (and defined (has :find-definitions))
-                     (let ((found (repl-find-definitions conn defined)))
-                       (ok (plusp (length found)))
-                       (ok (and found (xref-entry-location (first found))
-                                (source-location-file (xref-entry-location (first found)))))
-                       (when defined-line
-                         ;; #47: Swank and Slynk send only a position; the line comes from the file
-                         (ok (and found (eql (source-location-line (xref-entry-location (first found))) defined-line))
-                             "the definition's line")))))
-              (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)))
+          (call-with-unit-directory
+           (lambda (directory)
+             (destructuring-bind (name code expect &optional defined defined-line)
+                 (funcall (phrase :load-unit) conn directory)
+               (ok (typep (repl-load-system conn name) 'eval-result))
+               (ok (shows expect (repl-eval conn code)))
+               (when (and defined (has :find-definitions))
+                 (let ((found (repl-find-definitions conn defined)))
+                   (ok (plusp (length found)))
+                   (ok (and found (xref-entry-location (first found))
+                            (source-location-file (xref-entry-location (first found)))))
+                   (when defined-line
+                     ;; #47: Swank and Slynk send only a position; the line comes from the file
+                     (ok (and found (eql (source-location-line (xref-entry-location (first found))) defined-line))
+                         "the definition's line")))))))
           (settle)))
 
       (when (and (has :compile-string) (phrase :redefine))
@@ -413,9 +512,16 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
 
       (when (and (has :compiler-notes) (phrase :bad-code))
         (testing "compiler notes"
-          (let ((r (repl-compile-string conn (phrase :bad-code))))
-            (ok (typep r 'compile-result))
-            (ok (or (not (compile-result-success-p r)) (compile-result-notes r))))
+          (destructuring-bind (code &optional line) (alexandria:ensure-list (phrase :bad-code))
+            (let ((r (repl-compile-string conn code)))
+              (ok (typep r 'compile-result))
+              (ok (or (not (compile-result-success-p r)) (compile-result-notes r)))
+              (when line
+                (ok (some (lambda (note)
+                            (let ((location (compiler-note-location note)))
+                              (and location (eql (source-location-line location) line))))
+                          (compile-result-notes r))
+                    "a note at the line"))))
           (settle)))
 
       (when (and (has :step) (phrase :step))
@@ -509,6 +615,7 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
                      (ok (equal (reverse seen) (list (list "first" data) (list "second" nil)))
                          "each event once, in order"))
                 (setf (repl-event-listener conn) before))))))
+      (run-extended-conformance conn phrases #'settle)
       (when (phrase :concurrent)
         (settle)
         (run-concurrency-conformance conn phrases))
@@ -552,7 +659,36 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
         :image-event
         (list (lambda (notify)
                 (format nil "(progn (~A \"first\" '(1 \"two\" (:three nil t))) (~:*~A \"second\" nil))" notify))
-              '(1 "two" (:three nil t))))
+              '(1 "two" (:three nil t)))
+        :compile-file
+        (lambda (conn directory)
+          (declare (ignore conn))
+          (let ((path (merge-pathnames "conformance-file.lisp" directory)))
+            (with-open-file (out path :direction :output)
+              (write-string "(defun cl-user::conformance-file-f () :from-file)" out))
+            (list path "(cl-user::conformance-file-f)" "FROM-FILE")))
+        :reload-unit
+        (lambda (conn directory version)
+          (with-open-file (out (merge-pathnames "conformance-reload.asd" directory)
+                               :direction :output :if-exists :supersede)
+            (write-string "(defsystem \"conformance-reload\" :components ((:file \"reload\")))" out))
+          (with-open-file (out (merge-pathnames "reload.lisp" directory) :direction :output :if-exists :supersede)
+            (format out "(defun cl-user::conformance-reload-f () :version-~D)~%" version))
+          (when (= version 1)
+            (repl-eval conn (format nil "(push ~S asdf:*central-registry*)" (namestring directory))))
+          (list "conformance-reload" "(cl-user::conformance-reload-f)" (format nil "VERSION-~D" version)))
+        :inspect-result
+        '("(list 1 2 3)" "CONS")
+        :eval-while-stopped
+        '("(* 6 7)" "42")
+        :continue
+        '("(progn (cerror \"Go on.\" \"stopped\") :went-on)" "CONTINUE" "WENT-ON")
+        :kill-thread
+        '("#+sbcl (sb-thread:make-thread (lambda () (sleep 60)) :name \"conformance victim\")
+#+ccl (ccl:process-run-function \"conformance victim\" #'sleep 60)
+#+ecl (mp:process-run-function \"conformance victim\" #'sleep 60)
+#+abcl (threads:make-thread (lambda () (sleep 60)) :name \"conformance victim\")"
+          "conformance victim"))
   "Phrases for a Common Lisp image.")
 
 (defun sbcl-image-p (conn)
