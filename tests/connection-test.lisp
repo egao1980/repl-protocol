@@ -158,29 +158,33 @@
                        (t (send (list :return (list :abort "unknown") id)))))))
             ((string= head "EMACS-INTERRUPT") nil)))))))
 
+(deffixture fake-server ()
+  "The port of a scripted server that takes one connection."
+  (let* ((listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t
+                                                        :element-type '(unsigned-byte 8)))
+         (thread (bt2:make-thread
+                  (lambda ()
+                    (let ((client (handler-case (usocket:socket-accept listener)
+                                    ;; the body was done, and the listener closed, before the accept
+                                    (usocket:socket-error () nil))))
+                      (when client
+                        (unwind-protect
+                             (handler-case (fake-server-loop (usocket:socket-stream client))
+                               (stream-error () nil))
+                          (handler-case (usocket:socket-close client)
+                            (stream-error () nil))))))
+                  :name "fake swank")))
+    (yield (usocket:get-local-port listener))
+    (usocket:socket-close listener)
+    (bt2:join-thread thread)))
+
 (defmacro with-fake-server ((conn &optional (class (quote (quote wire-connection)))) &body body)
-  (let ((listener (gensym "LISTENER")) (thread (gensym "THREAD")))
-    `(let* ((,listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t
-                                                            :element-type '(unsigned-byte 8)))
-            (,thread (bt2:make-thread
-                      (lambda ()
-                        (let ((client (handler-case (usocket:socket-accept ,listener)
-                                        ;; the body was done, and the listener closed, before the accept
-                                        (usocket:socket-error () nil))))
-                          (when client
-                            (unwind-protect
-                                 (handler-case (fake-server-loop (usocket:socket-stream client))
-                                   (stream-error () nil))
-                              (handler-case (usocket:socket-close client)
-                                (stream-error () nil))))))
-                      :name "fake swank"))
-            (,conn (open-wire-connection ,class "127.0.0.1"
-                                         (usocket:get-local-port ,listener)
-                                         :rpc-package "SWANK")))
-       (unwind-protect (progn ,@body)
-         (wire-close ,conn)
-         (usocket:socket-close ,listener)
-         (bt2:join-thread ,thread)))))
+  "BODY with CONN, a connection of CLASS to a FAKE-SERVER."
+  (let ((port (gensym "PORT")))
+    `(with-fixture (,port fake-server)
+       (let ((,conn (open-wire-connection ,class "127.0.0.1" ,port :rpc-package "SWANK")))
+         (unwind-protect (progn ,@body)
+           (wire-close ,conn))))))
 
 (deftest rex-returns-values
   (with-fake-server (conn)

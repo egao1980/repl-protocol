@@ -20,14 +20,15 @@
                      string :external-format (flexi-streams:make-external-format encoding :eol-style :lf)) out))
   path)
 
-(defmacro with-location-dir ((dir) &body body)
-  `(let ((,dir (uiop:ensure-directory-pathname
-                (uiop:merge-pathnames*
-                 (format nil "repl-location-~36R/" (random (expt 36 8) (make-random-state t)))
-                 (uiop:temporary-directory)))))
-     (ensure-directories-exist ,dir)
-     (unwind-protect (progn ,@body)
-       (uiop:delete-directory-tree ,dir :validate t :if-does-not-exist :ignore))))
+(deffixture location-dir ()
+  "A fresh directory, deleted afterwards."
+  (let ((dir (uiop:ensure-directory-pathname
+              (uiop:merge-pathnames*
+               (format nil "repl-location-~36R/" (random (expt 36 8) (make-random-state t)))
+               (uiop:temporary-directory)))))
+    (ensure-directories-exist dir)
+    (yield dir)
+    (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))
 
 (defun text (&rest lines)
   "LINES joined, each ended by a newline; a string ending in a CR keeps it (CRLF)."
@@ -80,7 +81,7 @@
      ;; a name the file does not define: no line
      ((text "(defun f () 1)") :utf-8
       "(:location (:file ~S) (:function-name \"G\"))" nil nil))
-  (with-location-dir (dir)
+  (with-fixture (dir location-dir)
     (let ((path (write-octets (merge-pathnames "unit.lisp" dir) content encoding)))
       (with-fake-server (conn 'location-test-connection)
         (let ((location (location-of conn (format nil location (uiop:native-namestring path)))))
@@ -95,7 +96,7 @@
       (ok (eql (source-location-position location) 11)))))
 
 (deftest location-follows-a-changed-file
-  (with-location-dir (dir)
+  (with-fixture (dir location-dir)
     (let* ((path (merge-pathnames "unit.lisp" dir))
            (wire (format nil "(:location (:file ~S) (:position 1) (:snippet \"(defun f () 1)\"))"
                          (uiop:native-namestring path))))
