@@ -54,3 +54,9 @@
     ;; "\"λ\"" is 4 octets: quote, two for lambda, quote
     (ok (string= header "000004"))
     (ok (equal (flexi-streams:with-input-from-sequence (in octets) (read-message in)) "λ"))))
+
+(deftest octets-that-are-no-utf8-are-replaced
+  (ok (equal (flexi-streams:with-input-from-sequence
+                 (in (concatenate 'vector (map 'list #'char-code "000005\"") '(97 #xFF 98) (list (char-code #\"))))
+               (read-message in))
+             (format nil "a~Ab" (code-char #xFFFD)))))

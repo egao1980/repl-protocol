@@ -17,7 +17,7 @@
 
 (defsystem "repl-protocol/swank-family"
   :description "Shared layer of the Swank and Slynk backends: wire format, socket connection, Lisp image spawn"
-  :depends-on ("repl-protocol" "usocket" (:version "io-socket" "0.10.1") (:version "log-protocol" "0.4.0") "babel" (:version "process-protocol" "0.9.0"))
+  :depends-on ("repl-protocol" "usocket" (:version "io-socket" "0.10.1") (:version "log-protocol" "0.4.0") (:version "encoding-protocol" "0.26.0") (:version "process-protocol" "0.9.0"))
   :serial t
   :pathname "src"
   :components ((:file "wire")

@@ -283,12 +283,12 @@ T, keywords and WIRE-SYMBOLs are allowed."
 (defun encode-message (form)
   "Octets of FORM framed for the wire. REPL-PROTOCOL-ERROR when they do not fit
 one message."
-  (let* ((payload (babel:string-to-octets (wire-form-string form) :encoding :utf-8))
+  (let* ((payload (encoding-protocol:encode-utf-8 (wire-form-string form)))
          (size (length payload)))
     (when (> size *message-limit*)
       (wire-error "a message of ~D octets is over the wire's limit of ~D" size *message-limit*))
     (concatenate '(vector (unsigned-byte 8))
-                 (babel:string-to-octets (format nil "~6,'0X" size) :encoding :latin-1)
+                 (encoding-protocol:encode-utf-8 (format nil "~6,'0X" size))
                  payload)))
 
 (defun write-message (stream form)
@@ -304,8 +304,9 @@ one message."
     buf))
 
 (defun read-message (stream)
-  "Read one framed message from binary STREAM. → form."
-  (let* ((header (babel:octets-to-string (read-exactly stream 6) :encoding :latin-1))
+  "Read one framed message from binary STREAM. → form. An octet that is no UTF-8
+becomes U+FFFD: a string the image printed must not end the connection."
+  (let* ((header (encoding-protocol:decode-utf-8-lenient (read-exactly stream 6)))
          (length (handler-case (parse-integer header :radix 16)
                    (parse-error () (wire-error "bad header ~S" header)))))
-    (values (read-wire-form (babel:octets-to-string (read-exactly stream length) :encoding :utf-8)))))
+    (values (read-wire-form (encoding-protocol:decode-utf-8-lenient (read-exactly stream length))))))
