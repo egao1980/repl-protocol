@@ -237,17 +237,25 @@ so READ-FROM-STRING on it can only return a number."
         (write-char #\| stream))
       (write-string name stream)))
 
+(defun write-wire-string (string stream)
+  "Print STRING quoted, the text between two escapes at once: a WRITE-CHAR per
+character takes 10 s for 15 MB on ABCL (#50)."
+  (write-char #\" stream)
+  (loop with start = 0
+        for escape = (position-if (lambda (c) (or (char= c #\") (char= c #\\))) string :start start)
+        do (write-string string stream :start start :end escape)
+        while escape
+        do (write-char #\\ stream)
+           (write-char (char string escape) stream)
+           (setf start (1+ escape)))
+  (write-char #\" stream))
+
 (defun write-wire-form (form stream)
   "Print FORM for the image. Only lists, strings, numbers, characters, NIL,
 T, keywords and WIRE-SYMBOLs are allowed."
   (cond ((null form) (write-string "nil" stream))
         ((eq form t) (write-string "t" stream))
-        ((stringp form)
-         (write-char #\" stream)
-         (loop for c across form
-               do (when (find c "\"\\") (write-char #\\ stream))
-                  (write-char c stream))
-         (write-char #\" stream))
+        ((stringp form) (write-wire-string form stream))
         ((integerp form) (format stream "~D" form))
         ((or (rationalp form) (floatp form))
          (let ((*read-default-float-format* 'single-float)) (prin1 form stream)))
@@ -287,9 +295,9 @@ one message."
          (size (length payload)))
     (when (> size *message-limit*)
       (wire-error "a message of ~D octets is over the wire's limit of ~D" size *message-limit*))
-    (concatenate '(vector (unsigned-byte 8))
-                 (encoding-protocol:encode-utf-8 (format nil "~6,'0X" size))
-                 payload)))
+    (let ((octets (make-array (+ 6 size) :element-type '(unsigned-byte 8))))
+      (replace octets (encoding-protocol:encode-utf-8 (format nil "~6,'0X" size)))
+      (replace octets payload :start1 6))))
 
 (defun write-message (stream form)
   "Write FORM to STREAM as one framed message and flush."
