@@ -684,21 +684,30 @@ debugger, or (values :timeout nil)."
                                                                  internal-time-units-per-second))
                                                     1)))))))))
 
-(defun drain-channel-output (channel)
-  "Output from the dedicated socket, after it has been quiet for 50 ms (at most
-half a second): the image flushes it before the prompt, but the socket is
-read by another thread."
+(defun drain-channel-output (channel &key (timeout *repl-timeout*))
+  "Output from the dedicated socket. The image flushes it before the prompt, but
+the socket is read by another thread: wait until it has been quiet for 50 ms, at
+most TIMEOUT seconds. After half a second a pause of 10 ms is enough, for a
+program that goes on printing."
   (let* ((conn (repl-channel-connection channel))
-         (quiet (floor internal-time-units-per-second 20))
-         (give-up (+ (get-internal-real-time) (floor internal-time-units-per-second 2))))
-    (bt2:with-lock-held ((wire-lock conn))
-      (loop while (and (repl-channel-output-socket channel)
-                       (< (- (get-internal-real-time) (repl-channel-output-at channel)) quiet)
-                       (< (get-internal-real-time) give-up))
-            do (bt2:condition-wait (wire-cv conn) (wire-lock conn) :timeout 0.02))
-      (get-output-stream-string (repl-channel-output channel)))))
+         (start (get-internal-real-time))
+         (deadline (and timeout (deadline-after timeout)))
+         (ms (/ internal-time-units-per-second 1000)))
+    (flet ((quiet-p (now)
+             (let ((at (repl-channel-output-at channel)))
+               (and at
+                    ;; the reader has had time to see what came with the prompt
+                    (>= (- now start) (* 10 ms))
+                    (>= (- now at) (* ms (if (< (- now start) (* 500 ms)) 50 10)))))))
+      (bt2:with-lock-held ((wire-lock conn))
+        (loop for now = (get-internal-real-time)
+              while (and (repl-channel-output-socket channel)
+                         (not (quiet-p now))
+                         (or (null deadline) (< now deadline)))
+              do (bt2:condition-wait (wire-cv conn) (wire-lock conn) :timeout 0.01))
+        (get-output-stream-string (repl-channel-output channel))))))
 
-(defun channel-result (channel start end)
+(defun channel-result (channel start end timeout)
   "EVAL-RESULT from the inbox messages in [START, END), plus dedicated-socket output."
   (let ((output (make-string-output-stream)) (values '()) (entry nil) (aborted nil) (reason nil))
     (loop for i from start below end
@@ -720,7 +729,7 @@ read by another thread."
                                    text)
                                values)))
                ("EVALUATION-ABORTED" (setf aborted t reason (second message)))))
-    (write-string (drain-channel-output channel) output)
+    (write-string (drain-channel-output channel :timeout timeout) output)
     (make-instance 'eval-result :output (get-output-stream-string output) :values (nreverse values)
                                 :entry entry :aborted aborted :reason reason)))
 
@@ -784,7 +793,7 @@ it: ask for the mode until it is no longer :DROP. A backend without the
           (ecase status
             (:prompt
              (setf (repl-channel-cursor channel) (1+ value))
-             (return (channel-result channel start value)))
+             (return (channel-result channel start value timeout)))
             (:debug
              (setf (repl-channel-recovering channel) t)
              (return value))
@@ -806,12 +815,23 @@ it: ask for the mode until it is no longer :DROP. A backend without the
                     (:abort (error 'repl-remote-error :reason value))))))
     (if (typep value 'debugger-state) value (parse-inspector value))))
 
+(defun await-channel-output-end (channel &optional (seconds 1))
+  "Wait until the image has closed CHANNEL's output socket. It does so when it
+tears the channel down; Slynk cannot tear down two at once (#100)."
+  (let ((conn (repl-channel-connection channel)) (deadline (deadline-after seconds)))
+    (bt2:with-lock-held ((wire-lock conn))
+      (loop while (and (repl-channel-output-socket channel)
+                       (not (wire-closed conn))
+                       (< (get-internal-real-time) deadline))
+            do (bt2:condition-wait (wire-cv conn) (wire-lock conn) :timeout 0.05)))))
+
 (defmethod repl-close-channel ((channel repl-channel))
   (let ((conn (repl-channel-connection channel)))
     (unless (repl-channel-closed-p channel)
       (setf (repl-channel-closed-p channel) t)
       (ignoring-wire-errors
-        (wire-send conn (list :emacs-channel-send (repl-channel-id channel) (list :teardown))))
+        (wire-send conn (list :emacs-channel-send (repl-channel-id channel) (list :teardown)))
+        (await-channel-output-end channel))
       (bt2:with-lock-held ((wire-lock conn))
         (remhash (repl-channel-remote-id channel) (wire-channels conn)))
       ;; shut down only: the output thread is blocked reading and closes it

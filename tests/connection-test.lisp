@@ -417,6 +417,72 @@
                  '(:ok :eval))
           "every :DROP reply was consumed by the settle"))))
 
+(defun call-with-channel-output (conn image-side function)
+  "Call FUNCTION with a channel of CONN whose dedicated output socket IMAGE-SIDE, a
+function of its stream, writes to in another thread."
+  (let* ((listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t))
+         (channel (make-instance 'repl-channel :connection conn :remote-id 1))
+         (writer (bt2:make-thread
+                  (lambda ()
+                    (let ((socket (usocket:socket-accept listener)))
+                      (unwind-protect
+                           (handler-case (funcall image-side (usocket:socket-stream socket))
+                             (error (e) e))
+                        (handler-case (usocket:socket-close socket)
+                          (error () nil)))))
+                  :name "fake channel output")))
+    (unwind-protect
+         (progn
+           (repl-protocol::open-channel-output conn channel (usocket:get-local-port listener))
+           (funcall function channel writer))
+      (usocket:socket-close listener))))
+
+(deftest channel-output-comes-back-whole
+  ;; #94: everything sent before the prompt belongs to this evaluation
+  (let ((size #+sbcl 5000000 #-sbcl 1000000)
+        (sent nil) (go-on nil))
+    (with-fake-server (conn)
+      (call-with-channel-output
+       conn
+       (lambda (stream)
+         (write-string (make-string size :initial-element #\a) stream)
+         (finish-output stream)
+         (setf sent t)
+         (loop until go-on do (sleep 0.01))
+         (write-string "next" stream)
+         (finish-output stream)
+         (setf sent :next)
+         (sleep 0.5))
+       (lambda (channel writer)
+         (loop until sent do (sleep 0.01))
+         (ok (= (length (repl-protocol::drain-channel-output channel)) size))
+         (setf go-on t)
+         (loop until (eq sent :next) do (sleep 0.01))
+         (ok (equal (repl-protocol::drain-channel-output channel) "next"))
+         (bt2:join-thread writer))))))
+
+(deftest close-channel-waits-for-the-image
+  ;; #100: the image can still flush, and has closed its side on return
+  (let ((closing nil))
+    (with-fake-server (conn)
+      (call-with-channel-output
+       conn
+       (lambda (stream)
+         (write-string "hello" stream)
+         (finish-output stream)
+         (loop until closing do (sleep 0.01))
+         (sleep 0.3)
+         (write-string "bye" stream)
+         (finish-output stream)
+         :flushed)
+       (lambda (channel writer)
+         (loop repeat 500 until (repl-protocol::repl-channel-output-socket channel) do (sleep 0.01))
+         (sleep 0.1)
+         (setf closing t)
+         (ok (repl-close-channel channel))
+         (ok (null (repl-protocol::repl-channel-output-socket channel)))
+         (ok (eq (bt2:join-thread writer) :flushed)))))))
+
 (deftest repl-eval-thread-option
   ;; #38: :THREAD picks the thread the request runs in; NIL or none is T
   (with-fake-server (conn 'mrepl-test-connection)

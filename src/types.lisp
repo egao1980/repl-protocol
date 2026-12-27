@@ -197,7 +197,7 @@ decides what to do (invoke a restart, inspect frames, …)."))
    (output :initform (make-string-output-stream) :accessor repl-channel-output
            :documentation "Text from the channel's dedicated output socket, not yet collected.")
    (output-at :initform 0 :accessor repl-channel-output-at
-              :documentation "Internal real time of the last output received.")
+              :documentation "Internal real time of the last output received, or NIL while more is being read.")
    (output-socket :initform nil :accessor repl-channel-output-socket)
    (closed :initform nil :accessor repl-channel-closed-p))
   (:documentation "A separate REPL in the image (Slynk mrepl): its own thread, package

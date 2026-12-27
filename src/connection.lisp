@@ -212,26 +212,45 @@ DEADLINE-STREAM-SHUTDOWN on every OS (io-socket 0.3.0)."
     (make-instance 'frame-info :index index :description description
                                :restartable (and (listp plist) (wire-plist-get plist "RESTARTABLE")))))
 
+(defun copy-channel-output (conn channel stream)
+  "Copy what the image writes to STREAM into CHANNEL's output until its end. Text
+is taken in blocks of what has arrived (#94). REPL-CHANNEL-OUTPUT-AT is NIL while
+there is more to read."
+  (let ((buffer (make-string 65536)))
+    (loop for first = (read-char stream nil nil)
+          while first
+          do (bt2:with-lock-held ((wire-lock conn))
+               (setf (repl-channel-output-at channel) nil))
+             (setf (char buffer 0) first)
+             (let ((end (loop for i from 1 below (length buffer)
+                              for c = (and (listen stream) (read-char stream nil nil))
+                              while c
+                              do (setf (char buffer i) c)
+                              finally (return i))))
+               (bt2:with-lock-held ((wire-lock conn))
+                 (write-string buffer (repl-channel-output channel) :end end)
+                 (setf (repl-channel-output-at channel)
+                       (if (listen stream) nil (get-internal-real-time)))
+                 (bt2:condition-broadcast (wire-cv conn)))))))
+
 (defun open-channel-output (conn channel port)
   "The image wants a dedicated output socket for CHANNEL on PORT (Slynk mrepl):
-connect and copy its text into the channel's output buffer."
+connect and copy its text into the channel's output buffer. The channel has the
+socket until the image closes its side."
   (bt2:make-thread
    (lambda ()
      (let ((socket (handler-case (usocket:socket-connect (wire-host conn) port :element-type 'character)
                      (usocket:socket-error () nil))))
        (when socket
          (setf (repl-channel-output-socket channel) socket)
-         (let ((stream (usocket:socket-stream socket)))
-           ;; thread boundary: the socket is shut down when the channel closes
-           (handler-case
-               (loop for c = (read-char stream nil nil)
-                     while c
-                     do (bt2:with-lock-held ((wire-lock conn))
-                          (write-char c (repl-channel-output channel))
-                          (setf (repl-channel-output-at channel) (get-internal-real-time))
-                          (bt2:condition-broadcast (wire-cv conn))))
-             (error () nil))
-           (ignoring-wire-errors (usocket:socket-close socket))))))
+         ;; thread boundary: the socket is shut down when the connection closes
+         (handler-case (copy-channel-output conn channel (usocket:socket-stream socket))
+           (error () nil))
+         (bt2:with-lock-held ((wire-lock conn))
+           (setf (repl-channel-output-socket channel) nil
+                 (repl-channel-output-at channel) 0)
+           (bt2:condition-broadcast (wire-cv conn)))
+         (ignoring-wire-errors (usocket:socket-close socket)))))
    :name (format nil "repl channel ~A output" (repl-channel-remote-id channel))))
 
 (defun answer-image (conn head thread tag default function)
