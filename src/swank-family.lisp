@@ -9,9 +9,18 @@
   ((parsers :initform (make-hash-table) :reader connection-parsers
             :documentation "Request id → function turning its :OK value into a result.")
    (eval-counter :initform 0 :accessor connection-eval-counter)
+   (kept-results :initform '() :accessor connection-kept-results
+                 :documentation "Ids of the evaluations whose results the image may hold, newest first.")
+   (token :initform (random-token) :reader connection-token
+          :documentation "Tells this connection's results in the image from another's.")
+   (image-support :accessor connection-image-support
+                  :documentation "MAKE-IMAGE-SUPPORT's form for this server.")
    (image-implementation :initform :unknown :accessor connection-image-implementation
                          :documentation "IMAGE-IMPLEMENTATION's answer, once asked."))
   (:documentation "A wire connection to a Swank-like server."))
+
+(defmethod initialize-instance :after ((conn swank-family-connection) &key)
+  (setf (connection-image-support conn) (make-image-support (wire-connection-rpc-package conn))))
 
 (defmethod repl-concurrent-p ((conn swank-family-connection))
   ;; each request runs in its own image thread and its reply comes by id; an
@@ -118,10 +127,12 @@ can read it (FILE-POSITION-LINE; for ABCL's (:function-name n), FILE-DEFINITION-
             collect (make-instance 'xref-entry :name (wire-name-string (first entry))
                                                :location (parse-location (second entry))))))
 
-(defun parse-eval-values (value)
-  ;; our eval form returns (output (printed-value …) id)
-  (destructuring-bind (output printed &optional id) value
-    (make-instance 'eval-result :output output :values printed :id id)))
+(defun eval-values-parser (id)
+  "Parser of the reply to evaluation ID: (output (printed-value …))."
+  (lambda (value)
+    (destructuring-bind (output printed &rest more) value
+      (declare (ignore more))
+      (make-instance 'eval-result :output output :values printed :id id))))
 
 (defparameter +restart-arguments-classifier+
   "(cl:lambda (#1=#:restarts)
@@ -178,7 +189,7 @@ once, in the debugger's thread. No answer leaves :UNKNOWN. → STATE."
                                                                  collect (server-form conn "NTH-RESTART" (restart-info-index r)))))
                                       :thread (debugger-state-thread state) :timeout 10)
                           (and (eq status :ok) (listp value) value))
-                      (repl-error () nil))))
+                      (repl-error (e) (log-wire-error conn "question about restart arguments" e)))))
         (loop for r in restarts
               for a = (nth (restart-info-index r) answer)
               for kind = (if (consp a) (first a) a)
@@ -231,7 +242,8 @@ before the thread was resumed; TRIGGER, the request that resumed it (WIRE-AWAIT)
                      #'identity)))
     (if request
         (multiple-value-bind (status value)
-            (wire-await conn request :serial serial :resumed state :trigger trigger)
+            (wire-await conn request :serial serial :resumed state :trigger trigger
+                                     :thread (debugger-state-thread state))
           (unless (eq status :debug)
             (bt2:with-lock-held ((wire-lock conn))
               (remhash request (connection-parsers conn))))
@@ -289,7 +301,7 @@ returned from a frame, #25) gives what the interrupted request returns next."
   ;; Slynk's connections always have listener streams; this is Swank's case.
   ;; Sent without waiting (no pending entry): its reply is dropped.
   (when (equal (wire-connection-rpc-package conn) "SWANK")
-    (ignoring-wire-errors
+    (ignoring-wire-errors (conn "input isolation")
       (wire-send conn (list :emacs-rex (isolate-input-form conn) "COMMON-LISP-USER" t
                             (bt2:with-lock-held ((wire-lock conn)) (incf (wire-next-id conn))))))))
 
@@ -307,59 +319,71 @@ returned from a frame, #25) gives what the interrupted request returns next."
 
 ;;; Evaluation
 
-(defun eval-form (conn string)
-  "A server-side form: read every form of STRING in the request package and
-evaluate them in order, as a REPL would (an IN-PACKAGE applies to the forms
-after it), with output and trace output captured; keep the last form's values
-for later inspection, and return (output printed-values id)."
-  (let* ((rpc (wire-connection-rpc-package conn))
-         (store (wsym rpc "*REPL-PROTOCOL-VALUES*"))
-         (vals (wsym rpc "VALS"))
-         (out (wsym rpc "OUT"))
-         (in (wsym rpc "IN"))
-         (form (wsym rpc "FORM"))
-         (id (bt2:with-lock-held ((wire-lock conn)) (incf (connection-eval-counter conn)))))
-    (cl-form "LET*"
-             (list (list out (cl-form "MAKE-STRING-OUTPUT-STREAM"))
-                   (list vals (cl-form "LET" (list (list (wsym "COMMON-LISP" "*STANDARD-OUTPUT*") out)
-                                                   ;; the image's own *TRACE-OUTPUT* is the process's stdout
-                                                   (list (wsym "COMMON-LISP" "*TRACE-OUTPUT*") out)
-                                                   (list in (cl-form "MAKE-STRING-INPUT-STREAM" string))
-                                                   (list vals nil))
-                                       (cl-form "DO" (list (list form (cl-form "READ" in nil in)
-                                                                 (cl-form "READ" in nil in)))
-                                                (list (cl-form "EQ" form in) vals)
-                                                (cl-form "SETQ" vals (cl-form "MULTIPLE-VALUE-LIST"
-                                                                              (cl-form "EVAL" form)))))))
-             (cl-form "UNLESS" (cl-form "BOUNDP" (list (wsym "COMMON-LISP" "QUOTE") store))
-                      (cl-form "SETF" (cl-form "SYMBOL-VALUE" (list (wsym "COMMON-LISP" "QUOTE") store))
-                               ;; #60: request threads store side by side
-                               (cl-form "EVAL" (cl-form "READ-FROM-STRING" "#+(or sbcl ecl) (cl:make-hash-table :synchronized cl:t) #-(or sbcl ecl) (cl:make-hash-table)"))))
-             (cl-form "SETF" (cl-form "GETHASH" id (cl-form "SYMBOL-VALUE" (list (wsym "COMMON-LISP" "QUOTE") store)))
-                      vals)
-             (cl-form "LIST" (cl-form "GET-OUTPUT-STREAM-STRING" out)
-                      (cl-form "MAPCAR" (list (wsym "COMMON-LISP" "FUNCTION") (wsym "COMMON-LISP" "PRIN1-TO-STRING"))
-                               vals)
-                      id))))
+(defun result-name (conn id)
+  "Name of the symbol that holds evaluation ID's values in the image."
+  (format nil "REPL-PROTOCOL-RESULT-~A-~D" (connection-token conn) id))
 
-(defun with-buffer-syntax-form (conn form)
-  (list (wsym (wire-connection-rpc-package conn) "WITH-BUFFER-SYNTAX") nil form))
+(defun request-name (conn id)
+  "Name of the symbol that holds request ID's thread in the image."
+  (format nil "REPL-PROTOCOL-REQUEST-~A-~D" (connection-token conn) id))
+
+(defmethod wire-request-form ((conn swank-family-connection) id form)
+  (image-call (connection-image-support conn) :run (request-name conn id) form))
+
+(defmethod wire-request-thread ((conn swank-family-connection) id)
+  (handler-case
+      (multiple-value-bind (status thread)
+          (wire-rex conn (image-call (connection-image-support conn) :thread (request-name conn id))
+                    :timeout 5)
+        (and (eq status :ok) thread))
+    (repl-error () nil)))
+
+(defun note-evaluation (conn)
+  "→ (values id forgotten): the ID of a new evaluation, and the ids whose results
+the image drops to keep the last *KEPT-RESULTS*."
+  (bt2:with-lock-held ((wire-lock conn))
+    (let* ((id (incf (connection-eval-counter conn)))
+           (ids (cons id (connection-kept-results conn)))
+           (keep (min (max 1 *kept-results*) (length ids))))
+      (setf (connection-kept-results conn) (subseq ids 0 keep))
+      (values id (nthcdr keep ids)))))
+
+(defun reply-text-limit ()
+  "Octets of text a reply may hold: room for its own syntax and notes on what was cut."
+  (max 0 (- *message-limit* 2000)))
+
+(defun eval-form (conn string)
+  "→ (values form id): a server form that evaluates STRING (IMAGE-SUPPORT-CODE)
+and keeps its values for REPL-INSPECT-RESULT under ID."
+  (multiple-value-bind (id forgotten) (note-evaluation conn)
+    (values (image-call (connection-image-support conn) :eval (result-name conn id) string
+                        (loop for old in forgotten collect (result-name conn old))
+                        (reply-text-limit))
+            id)))
 
 (defmethod repl-eval ((conn swank-family-connection) string &key package (timeout *repl-timeout*) thread)
   ;; #25: code run in a debugger's thread may resume it (restart a frame):
   ;; then the interrupted request's outcome is the answer
-  (let ((state (and thread (find thread (repl-debugger-states conn) :key #'debugger-state-thread :test #'equal)))
-        (serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn)))
-        (result (call-with-result conn (cons (wsym "COMMON-LISP" "PROGN")
-                                             (list (with-buffer-syntax-form conn (eval-form conn string))))
-                                  #'parse-eval-values :package package :thread (or thread t) :timeout timeout)))
-    (if (and state (typep result 'eval-result) (eval-result-aborted-p result) (level-closed-p conn state))
-        (collect-resumed conn state serial)
-        result)))
+  (multiple-value-bind (form id) (eval-form conn string)
+    (let ((state (and thread (find thread (repl-debugger-states conn) :key #'debugger-state-thread :test #'equal)))
+          (serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn)))
+          (result (call-with-result conn form (eval-values-parser id)
+                                    :package package :thread (or thread t) :timeout timeout)))
+      (if (and state (typep result 'eval-result) (eval-result-aborted-p result) (level-closed-p conn state))
+          (collect-resumed conn state serial)
+          result))))
 
 (defmethod repl-inspect-result ((conn swank-family-connection) (result eval-result) &optional (index 0))
-  (repl-inspect conn (format nil "(nth ~D (gethash ~D ~A::*repl-protocol-values*))"
-                             index (eval-result-id result) (wire-connection-rpc-package conn))))
+  (let ((id (eval-result-id result)))
+    (unless (and id (member id (bt2:with-lock-held ((wire-lock conn)) (connection-kept-results conn))))
+      (error 'repl-remote-error
+             :reason (if id
+                         (format nil "the values of result ~D are gone: the image keeps the last ~D of a connection"
+                                 id *kept-results*)
+                         "this result kept no values")))
+    (repl-inspect conn (format nil "(cl:nth ~D (cl:symbol-value (cl:find-symbol ~S ~S)))"
+                               index (plain-string (result-name conn id))
+                               (plain-string (wire-connection-rpc-package conn))))))
 
 (defun compile-buffer (conn filename)
   "The buffer name for a compile request of code from FILENAME (a string or NIL).
@@ -372,6 +396,9 @@ hold no / (lisp-mcp#185)."
                                                :from-end t)
                                   -1))))
         (t filename)))
+
+(defun with-buffer-syntax-form (conn form)
+  (list (wsym (wire-connection-rpc-package conn) "WITH-BUFFER-SYNTAX") nil form))
 
 (defun with-readtable-form (conn readtable form)
   "Server form: FORM, reading source with the readtable that the text READTABLE
@@ -441,24 +468,12 @@ readably as #A((n) BASE-CHAR . \"…\"), which other Lisps cannot read (#54)."
 (defmethod repl-frame-source ((conn swank-family-connection) frame)
   (parse-location (in-debugger conn (rpc conn :frame-source-location frame))))
 
-(defun frame-eval-form (conn frame string package)
-  "Server form: evaluate STRING in FRAME as the servers' own frame eval does
-(EVAL-IN-FRAME-AUX: same reader, package and SLDB variables on Swank and
-Slynk), printing each value with PRIN1. → list of printed values (#70)."
-  (let ((vals (wsym (wire-connection-rpc-package conn) "VALS")))
-    (server-form conn "EVAL-IN-FRAME-AUX" frame string package
-                 (cl-form "FUNCTION"
-                          (cl-form "LAMBDA" (list vals)
-                                   (cl-form "MAPCAR" (list (wsym "COMMON-LISP" "FUNCTION")
-                                                           (wsym "COMMON-LISP" "PRIN1-TO-STRING"))
-                                            vals))))))
-
 (defmethod repl-eval-in-frame ((conn swank-family-connection) frame string &key package)
   (require-capability conn :eval-in-frame 'repl-eval-in-frame)
-  ;; #68, #70: Swank's PPRINT-EVAL-STRING-IN-FRAME and Slynk's
-  ;; EVAL-STRING-IN-FRAME print differently (newlines, #x… radix echo, ", "):
-  ;; both now print each value with PRIN1, one per line
-  (let ((r (in-debugger conn (frame-eval-form conn frame string (or package "COMMON-LISP-USER"))
+  ;; #68, #70: Swank's and Slynk's own requests print differently; here each
+  ;; value is printed with PRIN1, one per line
+  (let ((r (in-debugger conn (image-call (connection-image-support conn) :frame (or package "COMMON-LISP-USER")
+                                         string frame (reply-text-limit))
                         :package package :follow t)))
     (if (listp r)
         (format nil "~{~A~^~%~}" r)
@@ -660,21 +675,30 @@ debugger, or (values :timeout nil)."
                                                                  internal-time-units-per-second))
                                                     1)))))))))
 
-(defun drain-channel-output (channel)
-  "Output from the dedicated socket, after it has been quiet for 50 ms (at most
-half a second): the image flushes it before the prompt, but the socket is
-read by another thread."
+(defun drain-channel-output (channel &key (timeout *repl-timeout*))
+  "Output from the dedicated socket. The image flushes it before the prompt, but
+the socket is read by another thread: wait until it has been quiet for 50 ms, at
+most TIMEOUT seconds. After half a second a pause of 10 ms is enough, for a
+program that goes on printing."
   (let* ((conn (repl-channel-connection channel))
-         (quiet (floor internal-time-units-per-second 20))
-         (give-up (+ (get-internal-real-time) (floor internal-time-units-per-second 2))))
-    (bt2:with-lock-held ((wire-lock conn))
-      (loop while (and (repl-channel-output-socket channel)
-                       (< (- (get-internal-real-time) (repl-channel-output-at channel)) quiet)
-                       (< (get-internal-real-time) give-up))
-            do (bt2:condition-wait (wire-cv conn) (wire-lock conn) :timeout 0.02))
-      (get-output-stream-string (repl-channel-output channel)))))
+         (start (get-internal-real-time))
+         (deadline (and timeout (deadline-after timeout)))
+         (ms (/ internal-time-units-per-second 1000)))
+    (flet ((quiet-p (now)
+             (let ((at (repl-channel-output-at channel)))
+               (and at
+                    ;; the reader has had time to see what came with the prompt
+                    (>= (- now start) (* 10 ms))
+                    (>= (- now at) (* ms (if (< (- now start) (* 500 ms)) 50 10)))))))
+      (bt2:with-lock-held ((wire-lock conn))
+        (loop for now = (get-internal-real-time)
+              while (and (repl-channel-output-socket channel)
+                         (not (quiet-p now))
+                         (or (null deadline) (< now deadline)))
+              do (bt2:condition-wait (wire-cv conn) (wire-lock conn) :timeout 0.01))
+        (get-output-stream-string (repl-channel-output channel))))))
 
-(defun channel-result (channel start end)
+(defun channel-result (channel start end timeout)
   "EVAL-RESULT from the inbox messages in [START, END), plus dedicated-socket output."
   (let ((output (make-string-output-stream)) (values '()) (entry nil) (aborted nil) (reason nil))
     (loop for i from start below end
@@ -696,7 +720,7 @@ read by another thread."
                                    text)
                                values)))
                ("EVALUATION-ABORTED" (setf aborted t reason (second message)))))
-    (write-string (drain-channel-output channel) output)
+    (write-string (drain-channel-output channel :timeout timeout) output)
     (make-instance 'eval-result :output (get-output-stream-string output) :values (nreverse values)
                                 :entry entry :aborted aborted :reason reason)))
 
@@ -760,7 +784,7 @@ it: ask for the mode until it is no longer :DROP. A backend without the
           (ecase status
             (:prompt
              (setf (repl-channel-cursor channel) (1+ value))
-             (return (channel-result channel start value)))
+             (return (channel-result channel start value timeout)))
             (:debug
              (setf (repl-channel-recovering channel) t)
              (return value))
@@ -782,18 +806,29 @@ it: ask for the mode until it is no longer :DROP. A backend without the
                     (:abort (error 'repl-remote-error :reason value))))))
     (if (typep value 'debugger-state) value (parse-inspector value))))
 
+(defun await-channel-output-end (channel &optional (seconds 1))
+  "Wait until the image has closed CHANNEL's output socket. It does so when it
+tears the channel down; Slynk cannot tear down two at once (#100)."
+  (let ((conn (repl-channel-connection channel)) (deadline (deadline-after seconds)))
+    (bt2:with-lock-held ((wire-lock conn))
+      (loop while (and (repl-channel-output-socket channel)
+                       (not (wire-closed conn))
+                       (< (get-internal-real-time) deadline))
+            do (bt2:condition-wait (wire-cv conn) (wire-lock conn) :timeout 0.05)))))
+
 (defmethod repl-close-channel ((channel repl-channel))
   (let ((conn (repl-channel-connection channel)))
     (unless (repl-channel-closed-p channel)
       (setf (repl-channel-closed-p channel) t)
-      (ignoring-wire-errors
-        (wire-send conn (list :emacs-channel-send (repl-channel-id channel) (list :teardown))))
+      (ignoring-wire-errors (conn "channel teardown")
+        (wire-send conn (list :emacs-channel-send (repl-channel-id channel) (list :teardown)))
+        (await-channel-output-end channel))
       (bt2:with-lock-held ((wire-lock conn))
         (remhash (repl-channel-remote-id channel) (wire-channels conn)))
       ;; shut down only: the output thread is blocked reading and closes it
       (let ((socket (repl-channel-output-socket channel)))
         (when socket
-          (ignoring-wire-errors (usocket:socket-shutdown socket :io)))))
+          (ignoring-wire-errors (conn "channel output shutdown") (usocket:socket-shutdown socket :io)))))
     t))
 
 ;;; Capabilities
@@ -843,7 +878,7 @@ the image cannot say (closed, no server)."
         (setf (connection-image-implementation conn)
               (and (repl-connected-p conn)
                    (handler-case (connection-info-implementation (repl-connection-info conn))
-                     (repl-error () nil))))
+                     (repl-error (e) (log-wire-error conn "question about the image's Lisp" e)))))
         known)))
 
 (defmethod repl-capability-gaps ((conn swank-family-connection))

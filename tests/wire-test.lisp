@@ -26,10 +26,15 @@
 
 (deftest-parametrize unsafe-or-bad-syntax
     ((text)
+     ("")
+     (")")
      ("#.(error \"boom\")")
      ("#<OBJECT>")
      ("(unterminated")
-     ("\"open"))
+     ("( . 1)")
+     ("(1 . 2 3)")
+     ("\"open")
+     ("\"open\\"))
   (ok (signals (read-wire-form text) 'repl-protocol-error)))
 
 (deftest write-wire-forms
@@ -49,3 +54,9 @@
     ;; "\"λ\"" is 4 octets: quote, two for lambda, quote
     (ok (string= header "000004"))
     (ok (equal (flexi-streams:with-input-from-sequence (in octets) (read-message in)) "λ"))))
+
+(deftest octets-that-are-no-utf8-are-replaced
+  (ok (equal (flexi-streams:with-input-from-sequence
+                 (in (concatenate 'vector (map 'list #'char-code "000005\"") '(97 #xFF 98) (list (char-code #\"))))
+               (read-message in))
+             (format nil "a~Ab" (code-char #xFFFD)))))

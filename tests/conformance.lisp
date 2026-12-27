@@ -845,6 +845,27 @@ frame 0, else (no :EVAL-IN-FRAME, #40) in OUTER's thread."
       (abort-debugger conn)))
 
   (abort-debugger conn)
+  (testing "a timeout's INTERRUPT stops its own request, not a newer one (#93)"
+    (let* ((slow (bt2:make-thread
+                  (lambda ()
+                    (handler-bind ((repl-timeout (lambda (c)
+                                                   (declare (ignore c))
+                                                   (invoke-restart 'interrupt))))
+                      (repl-eval conn "(progn (sleep 20) :slow)" :timeout 1.5)))
+                  :name "conformance slow"))
+           (newer (progn (sleep 0.5)
+                    (bt2:make-thread (lambda () (repl-eval conn "(progn (sleep 3) :newer)"))
+                                     :name "conformance newer")))
+           (stopped (bt2:join-thread slow)))
+      (ok (typep stopped 'debugger-state))
+      (let ((r (bt2:join-thread newer)))
+        (ok (typep r 'eval-result))
+        (ok (and (typep r 'eval-result) (equal (eval-result-values r) '(":NEWER")))))
+      (abort-debugger conn)))
+  (testing "REPL-INSPECT-RESULT shows the evaluation's own value (#92)"
+    (let ((r (repl-eval conn "(values 1 (list :kept 'result))")))
+      (ok (search "KEPT" (format nil "~A~{~A~}" (inspector-view-title (repl-inspect-result conn r 1))
+                                 (mapcar #'inspector-part-text (inspector-view-parts (repl-inspect-result conn r 1))))))))
   (testing "timeout is a condition with restarts"
     (ok (signals (repl-eval conn "(sleep 3)" :timeout 0.3) 'repl-timeout)))
 

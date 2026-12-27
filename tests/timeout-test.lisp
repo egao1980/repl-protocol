@@ -14,9 +14,9 @@
        (values (handler-case (progn ,@body) (error (e) e))
                (seconds-since ,start)))))
 
-(defun call-with-mute-peer (fn)
-  "A loopback listener whose one accepted connection is never read or written
-until FN (called with the port) returns."
+(deffixture mute-peer ()
+  "The port of a loopback listener whose one accepted connection is never read or
+written until the teardown."
   (let* ((listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t
                                                         :element-type '(unsigned-byte 8)))
          (release (list nil))
@@ -29,14 +29,11 @@ until FN (called with the port) returns."
                         (handler-case (usocket:socket-close client)
                           (error () nil)))))
                   :name "mute peer")))
-    (unwind-protect (funcall fn (usocket:get-local-port listener))
-      (setf (car release) t)
-      (handler-case (usocket:socket-close listener)
-        (error () nil))
-      (bt2:join-thread thread))))
-
-(defmacro with-mute-peer ((port) &body body)
-  `(call-with-mute-peer (lambda (,port) ,@body)))
+    (yield (usocket:get-local-port listener))
+    (setf (car release) t)
+    (handler-case (usocket:socket-close listener)
+      (error () nil))
+    (bt2:join-thread thread)))
 
 (defun try-connect-timeout (port tries)
   "Open connections to PORT (a listener with backlog 1 that never accepts) until
@@ -80,7 +77,7 @@ NIL when every connect succeeded or failed otherwise."
 (deftest silent-server-first-request-times-out
   ;; accepts and never answers: the connect is quick, the first request
   ;; (lisp-mcp asks for connection-info) ends at its own timeout
-  (with-mute-peer (port)
+  (with-fixture (port mute-peer)
     (multiple-value-bind (conn secs)
         (timed (open-wire-connection 'wire-connection "127.0.0.1" port
                                      :connect-timeout 2 :rpc-package "SWANK"))
@@ -96,7 +93,7 @@ NIL when every connect succeeded or failed otherwise."
           (wire-close conn))))))
 
 (deftest send-to-image-that-stopped-reading-times-out
-  (with-mute-peer (port)
+  (with-fixture (port mute-peer)
     (let ((conn (open-wire-connection 'wire-connection "127.0.0.1" port
                                       :write-timeout 0.5 :rpc-package "SWANK"))
           ;; 15 MB forms (inside the 24-bit frame length) until a send stalls:
@@ -109,9 +106,7 @@ NIL when every connect succeeded or failed otherwise."
                             finally (return :never-stalled)))
              (ok (typep r 'repl-connection-error) (princ-to-string r))
              (ok (typep (repl-connection-error-cause r) 'io-socket:io-write-timeout))
-             (if (member :abcl *features*)
-                 (skip "Babel encodes the 15 MB frame in about 70 s on ABCL (egao1980/encoding-protocol#28)")
-                 (ok (< secs 20) (format nil "~,3f s" secs)))
+             (ok (< secs 20) (format nil "~,3f s" secs))
              ;; the frame is cut short: the connection is gone
              (ok (not (repl-connected-p conn)))
              (ok (signals (wire-rex conn (list (wsym "T" "ECHO") 1) :timeout 2)

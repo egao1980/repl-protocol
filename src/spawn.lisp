@@ -308,24 +308,49 @@ that (#54)."
   "Launch an image. FORMS-FUNCTION gets the port-file namestring and returns the
 --eval forms (strings) that start a server writing its port there. The image
 starts with SIGTTIN and SIGTTOU ignored (CALL-IGNORING-TTY-STOPS).
-→ (values port process-handle log-path)."
-  (let* ((stamp (format nil "~36R" (random (expt 36 8) (make-random-state t))))
+→ (values port process-handle log-path): the caller stops the process and deletes
+the log (SPAWN-CONNECTION and REPL-DISCONNECT :KILL do). Any other exit, an
+unwind through it too, leaves no process and no file."
+  (let* ((stamp (random-token))
          (dir (uiop:temporary-directory))
          (port-file (merge-pathnames (format nil "repl-~A.port" stamp) dir))
          (log-file (merge-pathnames (format nil "repl-~A.log" stamp) dir))
          (forms (funcall forms-function (plain-string (namestring port-file))))
-         (process (launch-image-process command forms log-file directory env)))
-    (let ((deadline (deadline-after timeout)))
-      (loop
-        (let ((port (read-port-file port-file)))
-          (when port
-            (uiop:delete-file-if-exists port-file)
-            (return (values port process log-file))))
-        (unless (process-protocol:alive-p process)
-          (error 'repl-spawn-error :message "the image exited before starting its server"
-                                   :log (file-tail log-file)))
-        (when (> (get-internal-real-time) deadline)
-          (kill-image process)
-          (error 'repl-spawn-error :message (format nil "no server port after ~D s" timeout)
-                                   :log (file-tail log-file)))
-        (sleep 0.1)))))
+         (process nil)
+         (port nil))
+    (unwind-protect
+         (let ((start (get-internal-real-time)) (deadline (deadline-after timeout)))
+           (setf process (launch-image-process command forms log-file directory env))
+           (wire-log :info nil "image started" :command (format nil "~{~A~^ ~}" command)
+                     :pid (process-protocol:pid process) :log (namestring log-file))
+           (loop
+             (setf port (read-port-file port-file))
+             (when port
+               (wire-log :info nil "image serves" :pid (process-protocol:pid process) :port port
+                         :ms (round (* 1000 (- (get-internal-real-time) start))
+                                    internal-time-units-per-second))
+               (return (values port process log-file)))
+             (unless (process-protocol:alive-p process)
+               (error 'repl-spawn-error :message "the image exited before starting its server"
+                                        :log (file-tail log-file)))
+             (when (> (get-internal-real-time) deadline)
+               (error 'repl-spawn-error :message (format nil "no server port after ~D s" timeout)
+                                        :log (file-tail log-file)))
+             (sleep 0.1)))
+      (unless port (discard-image process log-file))
+      (delete-file-quietly port-file))))
+
+(defun spawn-connection (forms-function connect &rest options &key command directory env timeout)
+  "SPAWN-IMAGE with OPTIONS, then CONNECT, a function of the port that returns a
+connection. The connection gets the process and the log (CONNECTION-PROCESS,
+CONNECTION-LOG-FILE). When CONNECT does not return, the image is stopped."
+  (declare (ignore command directory env timeout))
+  (multiple-value-bind (port process log-file) (apply #'spawn-image forms-function options)
+    (let ((conn nil))
+      (unwind-protect
+           (progn
+             (setf conn (funcall connect port)
+                   (connection-process conn) process
+                   (connection-log-file conn) log-file)
+             conn)
+        (unless conn (discard-image process log-file))))))

@@ -2,6 +2,12 @@
 
 ;;; A scripted in-process server speaking the Swank framing.
 
+(defun requested-form (form)
+  "What a request evaluates, out of the call that records its thread (#93)."
+  (if (eq (third form) :run)
+      (let ((quoted (fifth form))) (if (consp quoted) (second quoted) quoted))
+      form))
+
 (defun fake-server-loop (stream)
   (let ((pending-debug nil) (drops 3))
     (loop
@@ -14,6 +20,7 @@
             ((string= head "EMACS-REX")
              (destructuring-bind (form package thread id) (rest msg)
                (declare (ignore package))
+               (setf form (requested-form form))
                (let ((op (repl-protocol::symbol-name-of (first form))))
                  (cond ((string= op "ECHO") (send (list :return (list :ok (second form)) id)))
                        ((eql 0 (search "CONNECTION-INFO-" op))
@@ -21,7 +28,7 @@
                         (send (list :return (list :ok (list :pid 1 :lisp-implementation
                                                             (list :type (subseq op (length "CONNECTION-INFO-")) :version "1")))
                                     id)))
-                       ((string= op "PROGN")
+                       ((eq (third form) :eval)
                         ;; #38: a REPL-EVAL; its one value is the thread it was sent to.
                         ;; #54: code that calls ASDF comes back as it arrived
                         (let ((code (find-if (lambda (x) (and (stringp x) (eql 0 (search "(asdf:" x))))
@@ -43,16 +50,16 @@
                         (send (list :return (list :abort "restarted") pending-debug))
                         (send (list :return (list :ok nil) id)))
                        ((or (string= op "RESTART-FRAME")
-                            (and (string= op "EVAL-IN-FRAME-AUX") (search "restart-frame" (third form))))
+                            (and (eq (third form) :frame) (search "restart-frame" (fifth form))))
                         ;; #25: the frame is re-entered: the request that asked aborts, the
                         ;; level closes, and the interrupted request goes on to its reply
                         (send (list :return (list :abort nil) id))
                         (send (list :debug-return 1 1 nil))
                         (send (list :return (list :ok (list "" (list "7") 1)) pending-debug)))
-                       ((string= op "EVAL-IN-FRAME-AUX")
+                       ((eq (third form) :frame)
                         ;; #70: (eval-in-frame-aux frame string package print); the print
                         ;; function's list of PRIN1 strings comes back
-                        (let ((code (third form)))
+                        (let ((code (fifth form)))
                           (when (search "defun" code)
                             ;; #26: a redefinition in the frame prints its warning, then returns the name
                             (send (list :write-string (format nil "WARNING: redefining COMMON-LISP-USER::F in DEFUN~%"))))
@@ -97,10 +104,12 @@
                         (send (list :return (list :ok "resent") id)))
                        ((string= op "ASK")
                         ;; #10: the image asks a question; the client must answer it
-                        (send (list (if (equal (second form) "yn") :y-or-n-p :read-from-minibuffer)
-                                    1 7 "Value: " nil))
+                        (send (if (equal (second form) "read")
+                                  (list :read-string 1 7)
+                                  (list (if (equal (second form) "yn") :y-or-n-p :read-from-minibuffer)
+                                        1 7 "Value: " nil)))
                         (let ((answer (loop for m = (read-message stream)
-                                            when (string= (symbol-name (first m)) "EMACS-RETURN")
+                                            when (member (symbol-name (first m)) '("EMACS-RETURN" "EMACS-RETURN-STRING") :test #'string=)
                                               return m)))
                           (send (list :return (list :ok (list (symbol-name (first answer))
                                                               (second answer) (third answer)
@@ -149,29 +158,33 @@
                        (t (send (list :return (list :abort "unknown") id)))))))
             ((string= head "EMACS-INTERRUPT") nil)))))))
 
+(deffixture fake-server ()
+  "The port of a scripted server that takes one connection."
+  (let* ((listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t
+                                                        :element-type '(unsigned-byte 8)))
+         (thread (bt2:make-thread
+                  (lambda ()
+                    (let ((client (handler-case (usocket:socket-accept listener)
+                                    ;; the body was done, and the listener closed, before the accept
+                                    (usocket:socket-error () nil))))
+                      (when client
+                        (unwind-protect
+                             (handler-case (fake-server-loop (usocket:socket-stream client))
+                               (stream-error () nil))
+                          (handler-case (usocket:socket-close client)
+                            (stream-error () nil))))))
+                  :name "fake swank")))
+    (yield (usocket:get-local-port listener))
+    (usocket:socket-close listener)
+    (bt2:join-thread thread)))
+
 (defmacro with-fake-server ((conn &optional (class (quote (quote wire-connection)))) &body body)
-  (let ((listener (gensym "LISTENER")) (thread (gensym "THREAD")))
-    `(let* ((,listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t
-                                                            :element-type '(unsigned-byte 8)))
-            (,thread (bt2:make-thread
-                      (lambda ()
-                        (let ((client (handler-case (usocket:socket-accept ,listener)
-                                        ;; the body was done, and the listener closed, before the accept
-                                        (usocket:socket-error () nil))))
-                          (when client
-                            (unwind-protect
-                                 (handler-case (fake-server-loop (usocket:socket-stream client))
-                                   (stream-error () nil))
-                              (handler-case (usocket:socket-close client)
-                                (stream-error () nil))))))
-                      :name "fake swank"))
-            (,conn (open-wire-connection ,class "127.0.0.1"
-                                         (usocket:get-local-port ,listener)
-                                         :rpc-package "SWANK")))
-       (unwind-protect (progn ,@body)
-         (wire-close ,conn)
-         (usocket:socket-close ,listener)
-         (bt2:join-thread ,thread)))))
+  "BODY with CONN, a connection of CLASS to a FAKE-SERVER."
+  (let ((port (gensym "PORT")))
+    `(with-fixture (,port fake-server)
+       (let ((,conn (open-wire-connection ,class "127.0.0.1" ,port :rpc-package "SWANK")))
+         (unwind-protect (progn ,@body)
+           (wire-close ,conn))))))
 
 (deftest rex-returns-values
   (with-fake-server (conn)
@@ -383,6 +396,12 @@
             do (sleep 0.02))
       (ok (null (gethash id (repl-protocol::wire-pending conn)))))))
 
+(deftest refused-request-nobody-waits-for-is-dropped
+  ;; Swank answers a request for a thread that ended with :INVALID-RPC
+  (with-fake-server (conn)
+    (repl-protocol::dispatch-event conn (list :invalid-rpc 4711 "Thread not found"))
+    (ok (zerop (hash-table-count (repl-protocol::wire-pending conn))))))
+
 (deftest abandoned-request-can-be-reclaimed
   (with-fake-server (conn)
     (ok (signals (wire-rex conn (list (wsym "T" "LATE")) :timeout 0.1) 'repl-timeout))
@@ -408,6 +427,72 @@
                  '(:ok :eval))
           "every :DROP reply was consumed by the settle"))))
 
+(defun call-with-channel-output (conn image-side function)
+  "Call FUNCTION with a channel of CONN whose dedicated output socket IMAGE-SIDE, a
+function of its stream, writes to in another thread."
+  (let* ((listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t))
+         (channel (make-instance 'repl-channel :connection conn :remote-id 1))
+         (writer (bt2:make-thread
+                  (lambda ()
+                    (let ((socket (usocket:socket-accept listener)))
+                      (unwind-protect
+                           (handler-case (funcall image-side (usocket:socket-stream socket))
+                             (error (e) e))
+                        (handler-case (usocket:socket-close socket)
+                          (error () nil)))))
+                  :name "fake channel output")))
+    (unwind-protect
+         (progn
+           (repl-protocol::open-channel-output conn channel (usocket:get-local-port listener))
+           (funcall function channel writer))
+      (usocket:socket-close listener))))
+
+(deftest channel-output-comes-back-whole
+  ;; #94: everything sent before the prompt belongs to this evaluation
+  (let ((size #+sbcl 5000000 #-sbcl 1000000)
+        (sent nil) (go-on nil))
+    (with-fake-server (conn)
+      (call-with-channel-output
+       conn
+       (lambda (stream)
+         (write-string (make-string size :initial-element #\a) stream)
+         (finish-output stream)
+         (setf sent t)
+         (loop until go-on do (sleep 0.01))
+         (write-string "next" stream)
+         (finish-output stream)
+         (setf sent :next)
+         (sleep 0.5))
+       (lambda (channel writer)
+         (loop until sent do (sleep 0.01))
+         (ok (= (length (repl-protocol::drain-channel-output channel)) size))
+         (setf go-on t)
+         (loop until (eq sent :next) do (sleep 0.01))
+         (ok (equal (repl-protocol::drain-channel-output channel) "next"))
+         (bt2:join-thread writer))))))
+
+(deftest close-channel-waits-for-the-image
+  ;; #100: the image can still flush, and has closed its side on return
+  (let ((closing nil))
+    (with-fake-server (conn)
+      (call-with-channel-output
+       conn
+       (lambda (stream)
+         (write-string "hello" stream)
+         (finish-output stream)
+         (loop until closing do (sleep 0.01))
+         (sleep 0.3)
+         (write-string "bye" stream)
+         (finish-output stream)
+         :flushed)
+       (lambda (channel writer)
+         (loop repeat 500 until (repl-protocol::repl-channel-output-socket channel) do (sleep 0.01))
+         (sleep 0.1)
+         (setf closing t)
+         (ok (repl-close-channel channel))
+         (ok (null (repl-protocol::repl-channel-output-socket channel)))
+         (ok (eq (bt2:join-thread writer) :flushed)))))))
+
 (deftest repl-eval-thread-option
   ;; #38: :THREAD picks the thread the request runs in; NIL or none is T
   (with-fake-server (conn 'mrepl-test-connection)
@@ -429,7 +514,7 @@
 
 (defun fail-request (conn)
   "Enter the fake debugger the way REPL-EVAL does. → DEBUGGER-STATE."
-  (call-with-result conn (list (wsym "T" "FAIL")) #'repl-protocol::parse-eval-values :timeout 5))
+  (call-with-result conn (list (wsym "T" "FAIL")) (repl-protocol::eval-values-parser 1) :timeout 5))
 
 (deftest restart-with-arguments
   ;; #41: argument forms go to the restart; the resumed request's result comes back
@@ -590,6 +675,21 @@
             (lambda (kind thread tag prompt) (push (list kind thread tag prompt) asked) "42"))
       (ok (equal (wire-call conn (list (wsym "T" "ASK") "line") :timeout 5) '("EMACS-RETURN" 1 7 "42")))
       (ok (equal asked '((:read-from-minibuffer 1 7 "Value: ")))))))
+
+(deftest failing-prompt-functions-answer-the-default
+  ;; #96: the image waits for the answer, whatever the function does
+  (with-fake-server (conn)
+    (flet ((ask (what) (wire-call conn (list (wsym "T" "ASK") what) :timeout 5)))
+      (setf (wire-prompt-function conn) (lambda (&rest args) (declare (ignore args)) (error "failed"))
+            (wire-read-string-function conn) (lambda (&rest args) (declare (ignore args)) (error "failed")))
+      (testing "an error"
+        (ok (equal (ask "line") '("EMACS-RETURN" 1 7 nil)))
+        (ok (equal (ask "yn") '("EMACS-RETURN" 1 7 nil)))
+        (ok (equal (ask "read") '("EMACS-RETURN-STRING" 1 7 ""))))
+      (testing "an answer that cannot be sent"
+        (setf (wire-prompt-function conn) (constantly #'car))
+        (ok (equal (ask "line") '("EMACS-RETURN" 1 7 nil))))
+      (ok (repl-connected-p conn)))))
 
 (deftest swank-open-isolates-input
   ;; #10: a Swank connection without an environment reads end of file from

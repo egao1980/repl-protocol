@@ -16,6 +16,7 @@
    #:repl-connection-error-cause
    #:repl-timeout
    #:repl-timeout-seconds
+   #:repl-timeout-request
    #:repl-remote-error
    #:repl-remote-error-reason
    #:repl-protocol-error
@@ -99,6 +100,7 @@
    #:repl-connection
    #:connection-backend
    #:connection-process
+   #:connection-log-file
    #:repl-connect
    #:repl-spawn
    #:repl-disconnect
@@ -119,6 +121,7 @@
    #:repl-restart-frame
    #:repl-inspect
    #:repl-inspect-result
+   #:*kept-results*
    #:repl-inspect-part
    #:repl-inspector-action
    #:repl-inspector-pop
@@ -195,6 +198,7 @@
    #:parse-location
    ;; spawn
    #:spawn-image
+   #:spawn-connection
    #:kill-image
    #:image-command
    #:system-registry-form
