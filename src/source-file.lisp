@@ -75,6 +75,42 @@ are unchanged. NIL when it cannot be read."
 (defun utf-8-continuation-p (octet)
   (= (logand octet #xC0) #x80))
 
+(defun skip-blanks (octets start)
+  "Index of the first octet from START that is no blank, or NIL."
+  (position-if-not (lambda (o) (member o '(9 10 12 13 32))) octets :start start))
+
+(defun octets-at-p (octets at string)
+  "True when the ASCII STRING stands at AT in OCTETS."
+  (let ((end (+ at (length string))))
+    (and (<= end (length octets))
+         (loop for char across string
+               for i from at
+               always (= (aref octets i) (char-code char))))))
+
+(defun block-comment-end (octets start)
+  "Index past the nested #| comment that opens at START, or NIL when it stays open."
+  (loop with depth = 0
+        with at = start
+        while (< at (length octets))
+        do (cond ((octets-at-p octets at "#|") (incf depth) (incf at 2))
+                 ((octets-at-p octets at "|#")
+                  (incf at 2)
+                  (when (zerop (decf depth)) (return at)))
+                 (t (incf at)))))
+
+(defun form-start (file octet)
+  "Octet where the next form at or after OCTET of FILE starts, past blanks and
+comments (#107); OCTET when none follows."
+  (loop with octets = (source-file-octets file)
+        for from = octet then past
+        for at = (skip-blanks octets from)
+        for past = (cond ((null at) nil)
+                         ((octets-at-p octets at ";") (position 10 octets :start at))
+                         ((octets-at-p octets at "#|") (block-comment-end octets at))
+                         (t (return at)))
+        while past
+        finally (return octet)))
+
 (defun octet-to-char-index (file octet)
   "Characters before octet OCTET of FILE."
   (if (eq (source-file-encoding file) :utf-8)
@@ -116,7 +152,7 @@ are unchanged. NIL when it cannot be read."
 (defun key-at-p (file key octet)
   "Octet where KEY starts at OCTET of FILE, blanks skipped, or NIL."
   (let* ((octets (source-file-octets file))
-         (start (position-if-not (lambda (o) (member o '(9 10 13 32))) octets :start octet)))
+         (start (skip-blanks octets octet)))
     (and start
          (<= (+ start (length key)) (length octets))
          (null (mismatch key octets :start2 start :end2 (+ start (length key))))
@@ -131,10 +167,11 @@ are unchanged. NIL when it cannot be read."
                (setf best at)))
     best))
 
-(defun file-position-line (namestring position snippet)
+(defun file-position-line (namestring position snippet &optional align)
   "Line and character position of 0-based POSITION in file NAMESTRING, checked
-against SNIPPET: (values line char-position), or NIL when the file cannot be
-read or nothing there matches."
+against SNIPPET, and with ALIGN moved on to the next form:
+(values line char-position), or NIL when the file cannot be read or nothing
+there matches."
   (let ((file (read-source-file namestring)))
     (when file
       (let* ((size (length (source-file-octets file)))
@@ -142,11 +179,12 @@ read or nothing there matches."
              (as-octet (and position (< position size) position))
              (as-char (and position (let ((o (char-to-octet-index file position)))
                                       (and o (< o size) o))))
-             (octet (cond ((null key) (or as-octet as-char))
+             (found (cond ((null key) (or as-octet as-char))
                           ((and as-octet (key-at-p file key as-octet)))
                           ((and as-char (key-at-p file key as-char)))
                           (t (or (nearest-key file key (or as-octet as-char 0))
-                                 as-octet as-char)))))
+                                 as-octet as-char))))
+             (octet (if (and found align) (form-start file found) found)))
         (when octet
           (values (octet-line file octet) (octet-to-char-index file octet)))))))
 

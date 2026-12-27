@@ -40,6 +40,23 @@
 
 (deftest-parametrize location-line-from-position
     ((content encoding location line position)
+     ;; #107: ABCL sends where reading began; (:align t) moves on to the form
+     ((text ";;; unit" "(defun f () 1)") :utf-8
+      "(:location (:file ~S) (:position 1) (:align t))" 2 9)
+     ;; comments and blanks of every kind
+     ((text "(defun f () 1) ; one" "#| a #| nested |# b" "|#" "" "  (defun g () 2)") :utf-8
+      "(:location (:file ~S) (:position 15) (:align t))" 5 47)
+     ;; without it the position stands
+     ((text ";;; unit" "(defun f () 1)") :utf-8
+      "(:location (:file ~S) (:position 1))" 1 0)
+     ;; nothing but a comment follows: the position stands
+     ((text "(defun f () 1)" ";; end") :utf-8
+      "(:location (:file ~S) (:position 16) (:align t))" 2 15)
+     ((text "(defun f () 1)" "#| open") :utf-8
+      "(:location (:file ~S) (:position 16) (:align t))" 2 15)
+     ;; a snippet is found first
+     ((text ";; one" "(defun f () 1)" ";; two" "(defun g () 2)") :utf-8
+      "(:location (:file ~S) (:position 1) (:snippet \"(defun g () 2)\") (:align t))" 4 29)
      ;; LF; the position is 1-based, as Swank and Slynk send it
      ((text ";; line 1" "" "(defun f () 1)") :utf-8
       "(:location (:file ~S) (:position 12) (:snippet \"(defun f () 1)\"))" 3 11)

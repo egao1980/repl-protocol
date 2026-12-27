@@ -129,6 +129,8 @@ connection. LAMBDA-LIST follows the connection parameter."
 (define-turn repl-xref (type name &rest keys &key &allow-other-keys))
 (define-turn repl-find-definitions (name &rest keys &key &allow-other-keys))
 (define-turn repl-kill-thread (index))
+
+(define-turn repl-save-image (pathname &key &allow-other-keys) :always t)
 (define-turn repl-trace (spec &rest keys &key &allow-other-keys))
 (define-turn repl-untrace (spec &rest keys &key &allow-other-keys))
 (define-turn repl-open-channel (&rest keys &key &allow-other-keys))

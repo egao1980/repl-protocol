@@ -44,6 +44,17 @@ image's condition text, STATE the level it opened."))
              (format s "Could not start the session: ~A~@[~%--- its output ---~%~A~]"
                      (repl-connection-error-message c) (repl-spawn-error-log c)))))
 
+(define-condition repl-save-error (repl-error)
+  ((message :initarg :message :initform nil :reader repl-save-error-message)
+   (image-running-p :initarg :image-running-p :initform nil :reader repl-save-error-image-running-p
+                    :documentation "True when the image runs on and the connection is usable; NIL
+when both are gone.")
+   (log :initarg :log :initform nil :reader repl-save-error-log
+        :documentation "Tail of the image's output, when it is gone."))
+  (:report (lambda (c s)
+             (format s "The image was not saved, and ~:[is gone~;runs on~]: ~A~@[~%--- its output ---~%~A~]"
+                     (repl-save-error-image-running-p c) (repl-save-error-message c) (repl-save-error-log c)))))
+
 (define-condition repl-not-in-debugger (repl-error) ()
   (:report "The image is not in the debugger"))
 

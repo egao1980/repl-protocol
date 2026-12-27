@@ -161,6 +161,30 @@ kept after them. NIL when this image finds none of NAMES."
               ;; SBCL namestrings are base-strings: plain syntax for any Lisp (#54)
               (mapcar #'wire-form-string dirs)))))
 
+(defun miser-floor-form (server symbols)
+  "--eval form (a string) that, on Miser, stops with an error naming the Miser
+SERVER needs when MISER-EXT does not export one of SYMBOLS (names). Elsewhere
+it does nothing."
+  (format nil "(let ((p (find-package \"MISER-EXT\"))) (when p (let ((missing (remove-if (lambda (n) (eq :external (nth-value 1 (find-symbol n p)))) '~A))) (when missing (error \"~A on Miser needs Miser 0.4.0 or later: this Miser (~~A) does not export ~~{MISER-EXT:~~A~~^, ~~}.\" (lisp-implementation-version) missing)))))"
+          (wire-form-string symbols) server))
+
+(defun server-loader-forms (server port-file &key (systems (list server)) miser-symbols)
+  "--eval forms that load SERVER (\"slynk\", the name of its system and package) with
+ASDF and start it, writing its port to PORT-FILE. SYSTEMS are loaded in order.
+The server resolves from the directory this image finds it in (the cl-repo
+install tree), else from the child's own registry; never from Quicklisp. An image
+that has the server (REPL-SAVE-IMAGE wrote it) keeps the registry it was saved with.
+MISER-SYMBOLS: see MISER-FLOOR-FORM."
+  (let ((registry (system-registry-form (list server)))
+        (package (wire-form-string (string-upcase server))))
+    (append (list "(require :asdf)")
+            (when registry (list (format nil "(unless (find-package ~A) ~A)" package registry)))
+            (when miser-symbols (list (miser-floor-form (string-capitalize server) miser-symbols)))
+            (loop for system in systems
+                  collect (format nil "(asdf:load-system ~A)" (wire-form-string system)))
+            (list (format nil "(funcall (intern \"START-SERVER\" ~A) ~A :dont-close t)"
+                          package (wire-form-string port-file))))))
+
 (defun with-runtime-options (command)
   "COMMAND with the option the Lisp it runs (COMMAND-LISP-FAMILY) needs to host a
 server, when it has none yet.

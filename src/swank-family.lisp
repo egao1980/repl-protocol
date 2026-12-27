@@ -66,11 +66,12 @@
   "SOURCE-LOCATION from (:location (:file f) (:position p) …) or (:error msg).
 A file location without (:line n) gets its line from the file when this host
 can read it (FILE-POSITION-LINE; for ABCL's (:function-name n), FILE-DEFINITION-LINE,
-#40), and its POSITION becomes that character offset."
+#40), and its POSITION becomes that character offset. (:align t) means the form
+that starts at or after the position (#107)."
   (cond ((and (consp form) (wire-symbol= (first form) "ERROR"))
          (make-instance 'source-location :error (second form)))
         ((and (consp form) (wire-symbol= (first form) "LOCATION"))
-         (let (file from-file position line snippet function-name)
+         (let (file from-file position line snippet function-name align)
            (dolist (part (rest form))
              (when (consp part)
                (let ((k (symbol-name-of (first part))))
@@ -82,10 +83,11 @@ can read it (FILE-POSITION-LINE; for ABCL's (:function-name n), FILE-DEFINITION-
                                                                (+ (second part) (or (third part) 0)))))
                        ((equal k "LINE") (setf line (second part)))
                        ((equal k "SNIPPET") (setf snippet (second part)))
+                       ((equal k "ALIGN") (setf align (second part)))
                        ((equal k "FUNCTION-NAME") (setf function-name (and (stringp (second part)) (second part))))))))
            (when (and from-file (null line))
              (multiple-value-bind (found-line char)
-                 (cond ((or position snippet) (file-position-line file position snippet))
+                 (cond ((or position snippet) (file-position-line file position snippet align))
                        (function-name (file-definition-line file function-name)))
                (when found-line
                  (setf line found-line position char))))
@@ -182,23 +184,30 @@ An :INTERACTIVE reader or a required parameter means arguments (only &OPTIONAL /
 &REST: none). The reader where the Lisp keeps it (SBCL, CCL, ECL, ABCL: #49),
 the lambda list on SBCL, else what CLHS says of the standard restarts.")
 
-(defun note-restart-arguments (conn state)
-  "Ask the image which of STATE's restarts take arguments (RESTART-INFO-ARGUMENTS),
-once, in the debugger's thread. No answer leaves :UNKNOWN. → STATE."
+(defun complete-debugger-state (conn state)
+  "Ask the image, once, in the debugger's thread, what :DEBUG does not say: which
+of STATE's restarts take arguments (RESTART-INFO-ARGUMENTS) and what the
+evaluation has written (DEBUGGER-STATE-OUTPUT). No answer leaves :UNKNOWN and \"\".
+→ STATE."
   (let ((restarts (debugger-state-restarts state)))
     (when (and restarts (null (restart-info-arguments-slot (first restarts))))
-      (let ((answer (handler-case
-                        (multiple-value-bind (status value)
-                            (wire-rex conn (cl-form "FUNCALL"
-                                                    (cl-form "EVAL" (cl-form "READ-FROM-STRING" +restart-arguments-classifier+))
-                                                    (apply #'cl-form "LIST"
-                                                           (loop for r in restarts
-                                                                 collect (server-form conn "NTH-RESTART" (restart-info-index r)))))
-                                      :thread (debugger-state-thread state) :timeout 10)
-                          (and (eq status :ok) (listp value) value))
-                      (repl-error (e) (log-wire-error conn "question about restart arguments" e)))))
+      (destructuring-bind (&optional classes output)
+          (handler-case
+              (multiple-value-bind (status value)
+                  (wire-rex conn (cl-form "LIST"
+                                          (cl-form "FUNCALL"
+                                                   (cl-form "EVAL" (cl-form "READ-FROM-STRING" +restart-arguments-classifier+))
+                                                   (apply #'cl-form "LIST"
+                                                          (loop for r in restarts
+                                                                collect (server-form conn "NTH-RESTART" (restart-info-index r)))))
+                                          (image-call (connection-image-support conn) :output nil (reply-text-limit)))
+                            :thread (debugger-state-thread state) :timeout 10)
+                (and (eq status :ok) (listp value) value))
+            (repl-error (e) (log-wire-error conn "question about a debugger level" e)))
+        (when (stringp output)
+          (setf (debugger-state-output state) output))
         (loop for r in restarts
-              for a = (nth (restart-info-index r) answer)
+              for a = (nth (restart-info-index r) classes)
               for kind = (if (consp a) (first a) a)
               for reads = (and (consp a) (second a))
               do (setf (restart-info-arguments-slot r)
@@ -218,7 +227,7 @@ once, in the debugger's thread. No answer leaves :UNKNOWN. → STATE."
     (:debug (let ((state value))
               (bt2:with-lock-held ((wire-lock conn))
                 (setf (gethash (debugger-state-request-id state) (connection-parsers conn)) parser))
-              (note-restart-arguments conn state)))))
+              (complete-debugger-state conn state)))))
 
 (defun call-with-result (conn form parser &key package (thread t) (timeout *repl-timeout*))
   "Send FORM with WIRE-REX and turn the reply into a result: PARSER on a value, else an aborted EVAL-RESULT or a DEBUGGER-STATE."
@@ -267,7 +276,7 @@ returned from a frame, #25) gives what the interrupted request returns next."
         (wire-rex conn form :package package :thread (debugger-state-thread state))
       (case status
         (:ok value)
-        (:debug (note-restart-arguments conn value))
+        (:debug (complete-debugger-state conn value))
         (t (if (and follow (level-closed-p conn state))
                (collect-resumed conn state serial)
                (error 'repl-remote-error :reason value)))))))
@@ -856,7 +865,7 @@ tears the channel down; Slynk cannot tear down two at once (#100)."
     :describe :documentation :arglist :completions :apropos :find-definitions
     :xref :macroexpand
     :trace-function
-    :threads :kill-thread :image-events))
+    :threads :kill-thread :image-events :save-image))
 
 (defparameter *stepping-implementations* '("SBCL" "Miser")
   "Images whose Swank / Slynk backend steps (SLDB-STEP-INTO and the rest). In
@@ -893,10 +902,22 @@ the image cannot say (closed, no server)."
                      (repl-error (e) (log-wire-error conn "question about the image's Lisp" e)))))
         known)))
 
+(defun save-image-gap (conn)
+  "Why CONN's image cannot be saved, or NIL."
+  (cond ((null (connection-process conn))
+         "the image was not started by REPL-SPAWN, and a save ends its process")
+        ((not (member (image-implementation conn) '("SBCL" "Clozure Common Lisp") :test #'equalp))
+         "only SBCL and CCL images can be saved")
+        ;; a spawned image runs on this host's system
+        ((uiop:os-windows-p)
+         "on Windows the image's main thread cannot be interrupted while it reads its input")))
+
 (defmethod repl-capability-gaps ((conn swank-family-connection))
-  (let ((implementation (image-implementation conn)))
+  (let ((implementation (image-implementation conn))
+        (unsaved (save-image-gap conn)))
     (append (unless (member implementation *stepping-implementations* :test #'equalp)
               (list (cons :step *no-stepper-reason*)))
+            (when unsaved (list (cons :save-image unsaved)))
             (cdr (assoc implementation *image-frame-gaps* :test #'equalp)))))
 
 (defmethod repl-capabilities ((conn swank-family-connection))

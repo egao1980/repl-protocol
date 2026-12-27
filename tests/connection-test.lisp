@@ -91,9 +91,10 @@
                         (send (list :return (list :ok (list "" (remove-if-not #'stringp (alexandria:flatten form)) 1))
                                     pending-debug))
                         (send (list :return (list :abort nil) id)))
-                       ((string= op "FUNCALL")
-                        ;; #41, #43: which restarts of the level take arguments, and which read them
-                        (send (list :return (list :ok (list (list "NONE" "NIL") (list "SOME" "T"))) id)))
+                       ((string= op "LIST")
+                        ;; #41, #43: which restarts of the level take arguments, and which read them;
+                        ;; #102: what the evaluation has written
+                        (send (list :return (list :ok (list (list (list "NONE" "NIL") (list "SOME" "T")) "so far")) id)))
                        ((string= op "RESEND")
                         ;; #45: Slynk re-sends :debug for a level (after an abort back to it)
                         (send (list :debug 1 1 (list "boom" "SIMPLE-ERROR")
@@ -544,6 +545,13 @@ function of its stream, writes to in another thread."
   (with-fake-server (conn 'debugger-test-connection)
     (let ((state (fail-request conn)))
       (ok (equal (mapcar #'restart-info-interactive-p (debugger-state-restarts state)) '(nil t))))
+    (repl-invoke-restart conn 0)))
+
+(deftest debugger-state-has-the-output-so-far
+  ;; #102
+  (ok (equal (debugger-state-output (make-instance 'debugger-state)) "") "none until the backend asked")
+  (with-fake-server (conn 'debugger-test-connection)
+    (ok (equal (debugger-state-output (fail-request conn)) "so far"))
     (repl-invoke-restart conn 0)))
 
 (deftest restart-classifier-reads-interactive

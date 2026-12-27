@@ -55,6 +55,7 @@
    #:debugger-state-frames
    #:debugger-state-request-id
    #:debugger-state-continuations
+   #:debugger-state-output
    #:debugger-state-owns-request-p
    #:restart-info
    #:restart-info-index
@@ -245,7 +246,14 @@
    #:current-lisp-command
    #:repl-capability-gaps
    #:repl-remote-debugger-error
-   #:repl-remote-debugger-error-state))
+   #:repl-remote-debugger-error-state
+   ;; saved images (0.18.0)
+   #:repl-save-image
+   #:repl-save-error
+   #:repl-save-error-message
+   #:repl-save-error-image-running-p
+   #:repl-save-error-log
+   #:server-loader-forms))
 
 #+sbcl
 (eval-when (:compile-toplevel :load-toplevel :execute)

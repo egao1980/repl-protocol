@@ -48,6 +48,20 @@ serial connection, debugger calls on any connection. See WITH-TURN."))
 (defgeneric repl-disconnect (connection &key kill)
   (:documentation "Close CONNECTION; with KILL also stop a spawned image."))
 
+(defgeneric repl-save-image (connection pathname &key timeout)
+  (:documentation "Write CONNECTION's image to file PATHNAME and end its process; the connection
+is closed. → the command (a list of strings) that starts an image from the file:
+REPL-SPAWN takes it as :COMMAND.
+
+The started image has the definitions, variables and packages. Threads, open
+files, sockets and foreign memory are gone; foreign libraries are opened again.
+A file already at PATHNAME is replaced once the new one is complete. A request
+that runs meanwhile is lost.
+
+Signals REPL-SAVE-ERROR, which says whether the image still runs: it does when it
+is in the debugger or the file cannot be written. An image that has not saved and
+ended within TIMEOUT seconds is stopped."))
+
 (defgeneric repl-connected-p (connection) (:documentation "True while CONNECTION's wire is open."))
 
 (defgeneric repl-concurrent-p (connection)
