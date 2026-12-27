@@ -35,3 +35,13 @@
             (declare (ignore package))
             (list :arglist name))))
   (ok (equal '(:arglist "f") (repl-arglist (make-instance 'helper-test-connection) "f"))))
+
+(deftest runtimes-without-readtables-ignore-the-option
+  ;; #79: a method that knows no :READTABLE still takes the call
+  (let ((*package* (find-package '#:repl-protocol/tests)))
+    (eval '(defmethod repl-compile-string ((conn helper-test-connection) string
+                                           &key package filename position)
+            (declare (ignore package filename position))
+            (list :compiled string))))
+  (ok (equal '(:compiled "x")
+             (repl-compile-string (make-instance 'helper-test-connection) "x" :readtable "r"))))

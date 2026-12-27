@@ -74,7 +74,10 @@ honors it, a backend without threads ignores it."))
   (:documentation "Interrupt THREAD (default: the one running the last request)."))
 
 (defgeneric repl-compile-string (connection string &key package filename position)
-  (:documentation "Compile STRING as if it were at POSITION of FILENAME. → COMPILE-RESULT."))
+  (:documentation "Compile STRING as if it were at POSITION of FILENAME. → COMPILE-RESULT.
+A Lisp image also takes :READTABLE, the text of a form that gives the readtable
+STRING is written for, e.g. \"(named-readtables:find-readtable :x)\". It is
+evaluated in the image, in PACKAGE. Other runtimes ignore it."))
 
 (defgeneric repl-compile-file (connection pathname &key load)
   (:documentation "→ COMPILE-RESULT."))
