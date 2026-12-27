@@ -3,7 +3,8 @@
   (:export #:run-conformance
            #:run-capability-conformance
            #:*lisp-phrases*
-           #:run-concurrency-conformance))
+           #:run-concurrency-conformance
+           #:run-save-conformance))
 
 (in-package #:repl-protocol/conformance)
 
@@ -290,7 +291,8 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
     (:threads ,(lambda () (repl-list-threads conn)))
     (:kill-thread ,(lambda () (repl-kill-thread conn 0)))
     (:channels ,(lambda () (repl-open-channel conn)))
-    (:image-events ,(lambda () (repl-image-events conn)))))
+    (:image-events ,(lambda () (repl-image-events conn)))
+    (:save-image ,(lambda () (repl-save-image conn "conformance-none")))))
 
 (defun call-with-unit-directory (function)
   "Call FUNCTION with a fresh directory, deleted afterwards."
@@ -1098,3 +1100,56 @@ frame 0, else (no :EVAL-IN-FRAME, #40) in OUTER's thread."
                  (repl-close-channel other)))
           (repl-close-channel channel))
         (ok (repl-channel-closed-p channel))))))
+
+(defun run-save-conformance (backend &rest options)
+  "Rove checks for REPL-SAVE-IMAGE (#108) on images that BACKEND spawns with OPTIONS
+(REPL-SPAWN's): what a saved image keeps and loses, and what a refused save says."
+  (call-with-unit-directory
+   (lambda (directory)
+     (let* ((file (merge-pathnames "saved.image" directory))
+            (conn (apply #'repl-spawn backend options))
+            (gap (cdr (assoc :save-image (repl-capability-gaps conn)))))
+       (flet ((value (code)
+                (first (eval-result-values (repl-eval conn code)))))
+         (unwind-protect
+              (if gap
+                  (testing (format nil "no saved image: ~A" gap)
+                    (ok (signals (repl-save-image conn file) 'repl-not-supported))
+                    (ok (equal (value "(+ 1 1)") "2") "the image runs on"))
+                  (progn
+                    (repl-eval conn "(defpackage conformance-saved (:use cl) (:export f))
+                                     (defparameter *conformance-saved* (list 1 \"two\"))
+                                     (defun conformance-saved:f (x) (* x 6))
+                                     #+sbcl (sb-alien:load-shared-object #+darwin \"libz.dylib\" #-darwin \"libz.so.1\")
+                                     #+ccl (ccl:open-shared-library #+darwin \"libz.dylib\" #-darwin \"libz.so.1\")")
+                    (testing "a save is refused in the debugger, and the image runs on"
+                      (let ((state (repl-eval conn "(error \"stopped\")")))
+                        (ok (handler-case (progn (repl-save-image conn file) nil)
+                              (repl-save-error (e) (repl-save-error-image-running-p e))))
+                        (ok (eq state (repl-debugger-state conn)))
+                        (abort-debugger conn)))
+                    (testing "so is one to a file that cannot be written"
+                      ;; below a file: CCL's OPEN makes a directory that is missing
+                      (let ((plain (merge-pathnames "plain" directory)))
+                        (with-open-file (out plain :direction :output) (write-line "a file" out))
+                        (ok (handler-case
+                                (progn (repl-save-image conn (merge-pathnames "plain/saved.image" directory)) nil)
+                              (repl-save-error (e) (repl-save-error-image-running-p e)))))
+                      (ok (null (repl-debugger-state conn)))
+                      (ok (equal (value "(+ 1 1)") "2")))
+                    (testing "a saved image starts again"
+                      (let ((pid (connection-info-pid (repl-connection-info conn)))
+                            (command (repl-save-image conn file)))
+                        (ok (probe-file file))
+                        (ok (not (repl-connected-p conn)) "the connection is closed")
+                        (setf conn (repl-spawn backend :command command))
+                        (ok (not (eql pid (connection-info-pid (repl-connection-info conn)))))
+                        (ok (equal (value "*conformance-saved*") "(1 \"two\")"))
+                        (ok (equal (value "(conformance-saved:f 7)") "42"))
+                        (ok (search "1." (value "#+sbcl (sb-alien:alien-funcall (sb-alien:extern-alien \"zlibVersion\" (function sb-alien:c-string)))
+                                                 #+ccl (ccl:%get-cstring (ccl:external-call \"zlibVersion\" :address))"))
+                            "its foreign library is open")))
+                    (testing "and can be saved again"
+                      (setf conn (repl-spawn backend :command (repl-save-image conn file)))
+                      (ok (equal (value "(conformance-saved:f 7)") "42")))))
+           (repl-disconnect conn :kill t)))))))

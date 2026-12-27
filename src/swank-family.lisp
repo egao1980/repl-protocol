@@ -865,7 +865,7 @@ tears the channel down; Slynk cannot tear down two at once (#100)."
     :describe :documentation :arglist :completions :apropos :find-definitions
     :xref :macroexpand
     :trace-function
-    :threads :kill-thread :image-events))
+    :threads :kill-thread :image-events :save-image))
 
 (defparameter *stepping-implementations* '("SBCL" "Miser")
   "Images whose Swank / Slynk backend steps (SLDB-STEP-INTO and the rest). In
@@ -902,10 +902,22 @@ the image cannot say (closed, no server)."
                      (repl-error (e) (log-wire-error conn "question about the image's Lisp" e)))))
         known)))
 
+(defun save-image-gap (conn)
+  "Why CONN's image cannot be saved, or NIL."
+  (cond ((null (connection-process conn))
+         "the image was not started by REPL-SPAWN, and a save ends its process")
+        ((not (member (image-implementation conn) '("SBCL" "Clozure Common Lisp") :test #'equalp))
+         "only SBCL and CCL images can be saved")
+        ;; a spawned image runs on this host's system
+        ((uiop:os-windows-p)
+         "on Windows the image's main thread cannot be interrupted while it reads its input")))
+
 (defmethod repl-capability-gaps ((conn swank-family-connection))
-  (let ((implementation (image-implementation conn)))
+  (let ((implementation (image-implementation conn))
+        (unsaved (save-image-gap conn)))
     (append (unless (member implementation *stepping-implementations* :test #'equalp)
               (list (cons :step *no-stepper-reason*)))
+            (when unsaved (list (cons :save-image unsaved)))
             (cdr (assoc implementation *image-frame-gaps* :test #'equalp)))))
 
 (defmethod repl-capabilities ((conn swank-family-connection))

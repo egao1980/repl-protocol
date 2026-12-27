@@ -269,6 +269,41 @@ image is Clozure CL."
     #+sbcl (ok (member "--no-userinit" command :test #'equal) "without init files")
     #-(or sbcl ccl ecl miser) (ok (null command) "NIL where this Lisp cannot start itself")))
 
+;;; The forms that start a server in an image, shared by the two Lisp backends.
+
+(deftest server-loader-forms-in-order
+  (let ((forms (server-loader-forms "slynk" "/tmp/x.port" :systems '("slynk" "slynk/mrepl"))))
+    (ok (equal (first forms) "(require :asdf)"))
+    (ok (equal (last forms 3)
+               '("(asdf:load-system \"slynk\")"
+                 "(asdf:load-system \"slynk/mrepl\")"
+                 "(funcall (intern \"START-SERVER\" \"SLYNK\") \"/tmp/x.port\" :dont-close t)")))
+    (ng (find-if (lambda (form) (search "MISER-EXT" form)) forms))))
+
+(deftest miser-floor
+  ;; on a Miser whose MISER-EXT lacks what the server's Miser backend uses (0.1.0),
+  ;; the spawn stops with an error naming Miser 0.4.0, not a reader error
+  (let* ((forms (server-loader-forms "swank" "/tmp/x.port"
+                                     :miser-symbols '("STRING-TO-OCTETS" "WHO-CALLS")))
+         (form (find-if (lambda (form) (search "MISER-EXT" form)) forms)))
+    (ok (< (position form forms)
+           (position "(asdf:load-system \"swank\")" forms :test #'equal))
+        "checked before the server loads")
+    (if (find-package "MISER-EXT")
+        (skip "a real MISER-EXT is loaded")
+        (let ((package nil))
+          (ok (null (eval (read-from-string form))) "this Lisp passes")
+          (unwind-protect
+               (progn
+                 (setf package (make-package "MISER-EXT" :use '()))
+                 (export (intern "STRING-TO-OCTETS" package) package)
+                 (let ((message (handler-case (progn (eval (read-from-string form)) "")
+                                  (error (e) (princ-to-string e)))))
+                   (ok (search "Swank on Miser needs Miser 0.4.0 or later" message) "names the Miser it needs")
+                   (ok (search "MISER-EXT:WHO-CALLS" message) "names a missing symbol")
+                   (ng (search "MISER-EXT:STRING-TO-OCTETS" message) "not an exported one")))
+            (when package (delete-package package)))))))
+
 ;;; #51: a startup failure prints its backtrace to the log, so a failure seen
 ;;; once ("NIL is not a pathname") says where it came from.
 
