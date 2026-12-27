@@ -72,9 +72,10 @@ threads on every Lisp."
                        (with-buffer-syntax ()
                          ;; the image's own *TRACE-OUTPUT* is the process's stdout
                          (let ((*standard-output* out) (*trace-output* out))
-                           (do ((form (read in nil in) (read in nil in)))
-                               ((eq form in))
-                             (setq vals (multiple-value-list (eval form)))))
+                           (progv (list (intern "REPL-PROTOCOL-OUTPUT" home)) (list out)
+                             (do ((form (read in nil in) (read in nil in)))
+                                 ((eq form in))
+                               (setq vals (multiple-value-list (eval form))))))
                          (set symbol vals)
                          (setq vals (mapcar #'prin1-to-string vals)))
                        (setq done t)
@@ -93,6 +94,16 @@ threads on every Lisp."
                            (eval-in-frame (with-buffer-syntax (name) (read-from-string string)) frame))))
                 (with-buffer-syntax (name)
                   (funcall cut-all (mapcar #'prin1-to-string vals) limit)))))
+           ;; LIMIT: what the evaluation that this thread runs has written so far (#102)
+           (:output
+            (let* ((symbol (find-symbol "REPL-PROTOCOL-OUTPUT" home))
+                   (out (and symbol (boundp symbol) (symbol-value symbol))))
+              (if out
+                  (let ((text (get-output-stream-string out)))
+                    ;; reading a string stream empties it
+                    (write-string text out)
+                    (values (funcall cut text (first args))))
+                  "")))
            ;; NAME FORM: evaluate FORM; meanwhile NAME's value is this thread's id (#93)
            (:run
             (let ((symbol (intern name home)))

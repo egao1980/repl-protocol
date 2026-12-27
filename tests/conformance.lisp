@@ -38,6 +38,7 @@
 ;;;   :output (CODE EXPECT)            CODE writes EXPECT
 ;;;   :state (SET-CODE GET-CODE EXPECT) state survives between evaluations
 ;;;   :error (CODE EXPECT)             CODE fails with EXPECT in the message
+;;;   :output-before-stop (CODE EXPECT) CODE writes EXPECT, then stops
 ;;;   :eval-while-stopped (CODE EXPECT) CODE runs while the :error stop is open
 ;;;   :continue (CODE RESTART EXPECT)  CODE stops; RESTART (part of its name) lets it
 ;;;                                    finish with EXPECT
@@ -366,6 +367,14 @@ every debugger level."
               (let ((r (repl-invoke-restart conn index)))
                 (ok (and (typep r 'eval-result) (not (eval-result-aborted-p r)) (shows expect r)))))))
         (funcall settle)))
+    (when (phrase :break-on-error :output-before-stop)
+      (testing "a stop has what the evaluation wrote before it (#102)"
+        (destructuring-bind (code expect) (phrase :break-on-error :output-before-stop)
+          (let ((state (repl-eval conn code)))
+            (ok (typep state 'debugger-state))
+            (when (typep state 'debugger-state)
+              (ok (search expect (debugger-state-output state))))))
+        (funcall settle)))
     (when (phrase :trace-values :trace-values)
       (testing "trace entries carry values"
         (destructuring-bind (name code &rest expected) (phrase :trace-values :trace-values)
@@ -683,6 +692,8 @@ every debugger level."
         '("(* 6 7)" "42")
         :continue
         '("(progn (cerror \"Go on.\" \"stopped\") :went-on)" "CONTINUE" "WENT-ON")
+        :output-before-stop
+        '("(progn (princ \"half\") (error \"no\"))" "half")
         :kill-thread
         '(";; ABCL ends a thread only between two calls
 (flet ((idle () (loop repeat 600 do (sleep 0.1))))
@@ -759,6 +770,13 @@ frame 0, else (no :EVAL-IN-FRAME, #40) in OUTER's thread."
       (let ((r (repl-invoke-restart conn (restart-index state "USE-FORTY-TWO"))))
         (ok (equal (eval-result-values r) '("42"))))
       (ok (null (repl-debugger-state conn)))))
+  (abort-debugger conn)
+  (testing "a resumed evaluation gives its whole output (#102)"
+    (let ((state (repl-eval conn "(progn (princ \"half\") (cerror \"Go on.\" \"x\") (princ \" whole\") (cerror \"Go on.\" \"y\") 1)")))
+      (ok (equal (debugger-state-output state) "half"))
+      (let ((next (repl-invoke-restart conn (restart-index state "CONTINUE"))))
+        (ok (equal (debugger-state-output next) "half whole"))
+        (ok (equal (eval-result-output (repl-invoke-restart conn (restart-index next "CONTINUE"))) "half whole")))))
   (abort-debugger conn)
   (testing "restarts with arguments (#41)"
     (let* ((code "(restart-case (error \"x\")

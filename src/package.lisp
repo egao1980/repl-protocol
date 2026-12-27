@@ -55,6 +55,7 @@
    #:debugger-state-frames
    #:debugger-state-request-id
    #:debugger-state-continuations
+   #:debugger-state-output
    #:debugger-state-owns-request-p
    #:restart-info
    #:restart-info-index

@@ -184,23 +184,30 @@ An :INTERACTIVE reader or a required parameter means arguments (only &OPTIONAL /
 &REST: none). The reader where the Lisp keeps it (SBCL, CCL, ECL, ABCL: #49),
 the lambda list on SBCL, else what CLHS says of the standard restarts.")
 
-(defun note-restart-arguments (conn state)
-  "Ask the image which of STATE's restarts take arguments (RESTART-INFO-ARGUMENTS),
-once, in the debugger's thread. No answer leaves :UNKNOWN. → STATE."
+(defun complete-debugger-state (conn state)
+  "Ask the image, once, in the debugger's thread, what :DEBUG does not say: which
+of STATE's restarts take arguments (RESTART-INFO-ARGUMENTS) and what the
+evaluation has written (DEBUGGER-STATE-OUTPUT). No answer leaves :UNKNOWN and \"\".
+→ STATE."
   (let ((restarts (debugger-state-restarts state)))
     (when (and restarts (null (restart-info-arguments-slot (first restarts))))
-      (let ((answer (handler-case
-                        (multiple-value-bind (status value)
-                            (wire-rex conn (cl-form "FUNCALL"
-                                                    (cl-form "EVAL" (cl-form "READ-FROM-STRING" +restart-arguments-classifier+))
-                                                    (apply #'cl-form "LIST"
-                                                           (loop for r in restarts
-                                                                 collect (server-form conn "NTH-RESTART" (restart-info-index r)))))
-                                      :thread (debugger-state-thread state) :timeout 10)
-                          (and (eq status :ok) (listp value) value))
-                      (repl-error (e) (log-wire-error conn "question about restart arguments" e)))))
+      (destructuring-bind (&optional classes output)
+          (handler-case
+              (multiple-value-bind (status value)
+                  (wire-rex conn (cl-form "LIST"
+                                          (cl-form "FUNCALL"
+                                                   (cl-form "EVAL" (cl-form "READ-FROM-STRING" +restart-arguments-classifier+))
+                                                   (apply #'cl-form "LIST"
+                                                          (loop for r in restarts
+                                                                collect (server-form conn "NTH-RESTART" (restart-info-index r)))))
+                                          (image-call (connection-image-support conn) :output nil (reply-text-limit)))
+                            :thread (debugger-state-thread state) :timeout 10)
+                (and (eq status :ok) (listp value) value))
+            (repl-error (e) (log-wire-error conn "question about a debugger level" e)))
+        (when (stringp output)
+          (setf (debugger-state-output state) output))
         (loop for r in restarts
-              for a = (nth (restart-info-index r) answer)
+              for a = (nth (restart-info-index r) classes)
               for kind = (if (consp a) (first a) a)
               for reads = (and (consp a) (second a))
               do (setf (restart-info-arguments-slot r)
@@ -220,7 +227,7 @@ once, in the debugger's thread. No answer leaves :UNKNOWN. → STATE."
     (:debug (let ((state value))
               (bt2:with-lock-held ((wire-lock conn))
                 (setf (gethash (debugger-state-request-id state) (connection-parsers conn)) parser))
-              (note-restart-arguments conn state)))))
+              (complete-debugger-state conn state)))))
 
 (defun call-with-result (conn form parser &key package (thread t) (timeout *repl-timeout*))
   "Send FORM with WIRE-REX and turn the reply into a result: PARSER on a value, else an aborted EVAL-RESULT or a DEBUGGER-STATE."
@@ -269,7 +276,7 @@ returned from a frame, #25) gives what the interrupted request returns next."
         (wire-rex conn form :package package :thread (debugger-state-thread state))
       (case status
         (:ok value)
-        (:debug (note-restart-arguments conn value))
+        (:debug (complete-debugger-state conn value))
         (t (if (and follow (level-closed-p conn state))
                (collect-resumed conn state serial)
                (error 'repl-remote-error :reason value)))))))

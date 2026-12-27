@@ -114,7 +114,11 @@ reader needs REPL-INVOKE-RESTART's :ARGUMENTS."
                :documentation "Pending request that entered this debugger level, if known.")
    (continuations :initarg :continuations :initform :unknown :reader debugger-state-continuations
                   :documentation "Request ids pending in the debugged thread (Swank and Slynk send
-them with :DEBUG), or :UNKNOWN when the server did not say."))
+them with :DEBUG), or :UNKNOWN when the server did not say.")
+   (output :initarg :output :initform "" :accessor debugger-state-output
+           :documentation "What the evaluation wrote before it stopped here (#102). It is
+in the EVAL-RESULT too when the evaluation finishes, and only here when it is
+aborted. \"\" for a stop outside an evaluation and in a channel."))
   (:documentation "The image entered the debugger. Not a condition: the caller
 decides what to do (invoke a restart, inspect frames, …)."))
 
