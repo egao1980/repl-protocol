@@ -27,6 +27,8 @@
    (next-channel-id :initform 0 :accessor wire-next-channel-id)
    (event-listener :initform nil :initarg :event-listener :accessor wire-event-listener)
    (closed :initform nil :accessor wire-closed)
+   (ended-by-image :initform nil :accessor wire-ended-by-image
+                   :documentation "True when the image, not REPL-DISCONNECT, ended the connection.")
    (released :initform nil :accessor wire-released
              :documentation "True once the socket has been shut down and closed.")
    (close-reason :initform nil :accessor wire-close-reason)
@@ -179,6 +181,7 @@ DEADLINE-STREAM-SHUTDOWN on every OS (io-socket 0.3.0)."
     (bt2:with-lock-held ((wire-lock conn))
       (unless (wire-closed conn)
         (setf peer t
+              (wire-ended-by-image conn) t
               (wire-closed conn) t))
       (setf (wire-close-reason conn) (or (wire-close-reason conn) reason))
       (bt2:condition-broadcast (wire-cv conn)))
@@ -586,8 +589,27 @@ process are dropped. → NIL"
     (process-protocol:process-error () nil))
   nil)
 
+(defun delete-file-quietly (path)
+  "Delete PATH; a file that is missing or cannot go is no error. → NIL"
+  (handler-case (uiop:delete-file-if-exists path)
+    ((or file-error stream-error simple-error) () nil))
+  nil)
+
+(defun discard-image (process log-file &optional (seconds 5))
+  "Stop PROCESS (or NIL) and delete LOG-FILE (or NIL), which Windows only allows
+once the process has ended: wait for that at most SECONDS. → NIL"
+  (when process
+    (kill-image process)
+    (loop with deadline = (deadline-after seconds)
+          while (and (process-protocol:alive-p process) (< (get-internal-real-time) deadline))
+          do (sleep 0.02)))
+  (when log-file (delete-file-quietly log-file)))
+
 (defmethod repl-disconnect ((conn wire-connection) &key kill)
-  (wire-close conn)
-  (when (and kill (connection-process conn))
-    (kill-image (connection-process conn)))
+  (let ((ended (wire-ended-by-image conn)))
+    (wire-close conn)
+    (when (and kill (connection-process conn))
+      ;; the log of an image that ended by itself says why: it stays (#98)
+      (discard-image (connection-process conn) (unless ended (connection-log-file conn)))
+      (unless ended (setf (connection-log-file conn) nil))))
   conn)

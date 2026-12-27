@@ -29,6 +29,9 @@ trips it.")
   ((backend :initarg :backend :reader connection-backend)
    (process :initarg :process :initform nil :accessor connection-process
             :documentation "PROCESS-PROTOCOL handle when the image was spawned.")
+   (log-file :initform nil :accessor connection-log-file
+             :documentation "File with the standard output and error of a spawned image, or NIL.
+REPL-DISCONNECT with :KILL deletes it, unless the image ended by itself.")
    (turn :initform (make-turn) :reader connection-turn
          :documentation "Held by the call whose turn it is (#60): every call on a
 serial connection, debugger calls on any connection. See WITH-TURN."))

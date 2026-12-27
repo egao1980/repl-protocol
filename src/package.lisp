@@ -100,6 +100,7 @@
    #:repl-connection
    #:connection-backend
    #:connection-process
+   #:connection-log-file
    #:repl-connect
    #:repl-spawn
    #:repl-disconnect
@@ -197,6 +198,7 @@
    #:parse-location
    ;; spawn
    #:spawn-image
+   #:spawn-connection
    #:kill-image
    #:image-command
    #:system-registry-form

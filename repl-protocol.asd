@@ -43,6 +43,7 @@
                (:file "connection-test")
                (:file "image-test")
                (:file "spawn-test")
+               (:file "spawn-cleanup-test")
                (:file "timeout-test")
                (:file "capabilities-test")
                (:file "location-test")
