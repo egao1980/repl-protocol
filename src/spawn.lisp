@@ -319,11 +319,17 @@ unwind through it too, leaves no process and no file."
          (process nil)
          (port nil))
     (unwind-protect
-         (let ((deadline (deadline-after timeout)))
+         (let ((start (get-internal-real-time)) (deadline (deadline-after timeout)))
            (setf process (launch-image-process command forms log-file directory env))
+           (wire-log :info nil "image started" :command (format nil "~{~A~^ ~}" command)
+                     :pid (process-protocol:pid process) :log (namestring log-file))
            (loop
              (setf port (read-port-file port-file))
-             (when port (return (values port process log-file)))
+             (when port
+               (wire-log :info nil "image serves" :pid (process-protocol:pid process) :port port
+                         :ms (round (* 1000 (- (get-internal-real-time) start))
+                                    internal-time-units-per-second))
+               (return (values port process log-file)))
              (unless (process-protocol:alive-p process)
                (error 'repl-spawn-error :message "the image exited before starting its server"
                                         :log (file-tail log-file)))

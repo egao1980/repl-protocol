@@ -7,6 +7,7 @@
 (defclass wire-connection (repl-connection)
   ((socket :initarg :socket :reader wire-socket)
    (host :initarg :host :initform "127.0.0.1" :reader wire-host)
+   (port :initarg :port :initform nil :reader wire-port)
    (stream :initarg :stream :reader wire-stream)
    (rpc-package :initarg :rpc-package :reader wire-connection-rpc-package
                 :documentation "Package of the server's RPC functions, e.g. \"SWANK\".")
@@ -46,6 +47,29 @@ or :Y-OR-N-P (answer T or NIL). NIL is what SLIME sends for C-g: the image
 gets no value, so an interactive restart or prompt fails at once."))
   (:documentation "A REPL-CONNECTION over a framed socket wire (Swank/Slynk style): a reader thread, pending requests and debugger states."))
 
+(defun wire-log (level conn message &rest fields)
+  "Log MESSAGE with FIELDS and the address of CONN (or NIL). A log backend that
+fails must not end a reader thread or a request. Never call it with a lock of
+CONN held: the backend may use the connection."
+  (when (stack-log:level-enabled-p level)
+    (handler-case
+        (apply (ecase level
+                 (:debug #'stack-log:debug)
+                 (:info #'stack-log:info)
+                 (:warn #'stack-log:warn))
+               message
+               (if conn
+                   (list* :repl (format nil "~A:~@[~D~]" (wire-host conn) (wire-port conn)) fields)
+                   fields))
+      (error () nil)))
+  nil)
+
+(defun log-wire-error (conn what error)
+  "ERROR ended WHAT and goes no further: a warning, and only a debug message once
+CONN is closed, when failures are expected."
+  (wire-log (if (wire-closed conn) :debug :warn) conn (format nil "~A failed" what)
+            :error (princ-to-string error)))
+
 (defun random-token ()
   "Eight random letters and digits."
   (format nil "~36,8,'0R" (random (expt 36 8) (make-random-state t))))
@@ -81,11 +105,12 @@ The other INITARGS go to MAKE-INSTANCE."
   (let* ((stream (connect-wire-stream host port connect-timeout write-timeout))
          (conn (apply #'make-instance class
                       :socket (io-socket:deadline-stream-socket stream)
-                      :host host :stream stream
+                      :host host :port port :stream stream
                       (alexandria:remove-from-plist initargs :connect-timeout :write-timeout))))
     (setf (wire-reader-thread conn)
           (bt2:make-thread (lambda () (reader-loop conn))
                            :name (format nil "repl wire reader ~A:~D" host port)))
+    (wire-log :info conn "repl connected")
     (wire-after-open conn)
     conn))
 
@@ -121,21 +146,24 @@ cause."
           (wire-close conn))
         (error 'repl-connection-error :message message :cause cause)))))
 
-(defmacro ignoring-wire-errors (&body body)
-  "Run BODY; a broken connection there is not the caller's problem."
+(defmacro ignoring-wire-errors ((conn what) &body body)
+  "Run BODY, which does WHAT (a string) on CONN; a broken connection there is not
+the caller's problem, only logged."
   `(handler-case (progn ,@body)
      ((or repl-error stream-error usocket:socket-error
           ;; usocket does not wrap shutdown(2) failures on every platform
           #+sbcl sb-bsd-sockets:socket-error)
-         () nil)))
+         (e) (log-wire-error ,conn ,what e))))
 
 (defun wire-close (conn)
   "Close CONN once: mark it closed, wake waiters, shut the socket down and join the reader thread."
-  (unless (wire-closed conn)
-    (bt2:with-lock-held ((wire-lock conn))
-      (setf (wire-closed conn) t
-            (wire-close-reason conn) (or (wire-close-reason conn) "closed by client"))
-      (bt2:condition-broadcast (wire-cv conn))))
+  (when (bt2:with-lock-held ((wire-lock conn))
+          (unless (wire-closed conn)
+            (setf (wire-closed conn) t
+                  (wire-close-reason conn) (or (wire-close-reason conn) "closed by client"))
+            (bt2:condition-broadcast (wire-cv conn))
+            t))
+    (wire-log :info conn "repl closed" :reason (wire-close-reason conn)))
   ;; Shut down first so the reader thread's blocking read returns, join it,
   ;; and only then free the descriptor: closing an fd another thread is
   ;; selecting on can corrupt SBCL's fd handling. Idempotent.
@@ -143,19 +171,20 @@ cause."
             (shiftf (wire-released conn) t))
     ;; wakes the reader's WAIT-READABLE on every OS (io-socket 0.3.0,
     ;; egao1980/io-protocol#12)
-    (ignoring-wire-errors (io-socket:deadline-stream-shutdown (wire-stream conn)))
+    (ignoring-wire-errors (conn "socket shutdown") (io-socket:deadline-stream-shutdown (wire-stream conn)))
     (dolist (channel (bt2:with-lock-held ((wire-lock conn))
                        (alexandria:hash-table-values (wire-channels conn))))
       (setf (repl-channel-closed-p channel) t)
       (let ((socket (repl-channel-output-socket channel)))
-        (when socket (ignoring-wire-errors (usocket:socket-shutdown socket :io)))))
+        (when socket
+          (ignoring-wire-errors (conn "channel output shutdown") (usocket:socket-shutdown socket :io)))))
     (let ((reader (wire-reader-thread conn)))
       (when (and reader (not (eq reader (bt2:current-thread))))
         (loop repeat 200
               while (bt2:thread-alive-p reader)
               do (sleep 0.01))))
     ;; abort: never wait on a flush to a peer that stopped reading
-    (ignoring-wire-errors (close (wire-stream conn) :abort t)))
+    (ignoring-wire-errors (conn "socket close") (close (wire-stream conn) :abort t)))
   conn)
 
 ;;; Reader thread
@@ -188,6 +217,7 @@ DEADLINE-STREAM-SHUTDOWN on every OS (io-socket 0.3.0)."
     ;; 0.6.0: the image ended it (exited, socket closed): tell the listener
     ;; once; a close by the client sends nothing
     (when peer
+      (wire-log :info conn "repl closed by the image" :reason (wire-close-reason conn))
       (notify-listener conn :closed (wire-close-reason conn)))))
 
 (defun event-head (form)
@@ -243,17 +273,17 @@ socket until the image closes its side."
   (bt2:make-thread
    (lambda ()
      (let ((socket (handler-case (usocket:socket-connect (wire-host conn) port :element-type 'character)
-                     (usocket:socket-error () nil))))
+                     (usocket:socket-error (e) (log-wire-error conn "channel output connect" e)))))
        (when socket
          (setf (repl-channel-output-socket channel) socket)
          ;; thread boundary: the socket is shut down when the connection closes
          (handler-case (copy-channel-output conn channel (usocket:socket-stream socket))
-           (error () nil))
+           (error (e) (log-wire-error conn "channel output" e)))
          (bt2:with-lock-held ((wire-lock conn))
            (setf (repl-channel-output-socket channel) nil
                  (repl-channel-output-at channel) 0)
            (bt2:condition-broadcast (wire-cv conn)))
-         (ignoring-wire-errors (usocket:socket-close socket)))))
+         (ignoring-wire-errors (conn "channel output close") (usocket:socket-close socket)))))
    :name (format nil "repl channel ~A output" (repl-channel-remote-id channel))))
 
 (defun answer-image (conn head thread tag default function)
@@ -268,7 +298,7 @@ for it: an error in FUNCTION becomes a warning and the answer DEFAULT (#96)."
                      (error (e)
                        (warn "REPL ~(~A~) function failed: ~A" head e)
                        default))))
-       (ignoring-wire-errors (wire-send conn (list head thread tag answer)))))
+       (ignoring-wire-errors (conn "answer to the image") (wire-send conn (list head thread tag answer)))))
    :name "repl answer"))
 
 (defun answer-prompt (conn kind args)
@@ -291,7 +321,8 @@ prompt function."
 
 (defun dispatch-event (conn form)
   (let ((head (event-head form))
-        (notice nil))
+        (notice nil)
+        (late nil))
     (bt2:with-lock-held ((wire-lock conn))
       (alexandria:switch (head :test #'equal)
         ("RETURN"
@@ -299,12 +330,14 @@ prompt function."
            ;; nobody waits for an abandoned request (its caller timed out and
            ;; unwound): drop the reply instead of keeping it forever
            ;; (a request sent without waiting, as a restart is, has no entry)
-           (if (member (first (gethash id (wire-pending conn))) '(nil :abandoned))
-               (remhash id (wire-pending conn))
-               (setf (gethash id (wire-pending conn))
-                     (if (and (consp value) (wire-symbol= (first value) "OK"))
-                         (list :ok (second value))
-                         (list :abort (and (consp value) (second value))))))))
+           (let ((state (first (gethash id (wire-pending conn)))))
+             (when (eq state :abandoned) (setf late id))
+             (if (member state '(nil :abandoned))
+                 (remhash id (wire-pending conn))
+                 (setf (gethash id (wire-pending conn))
+                       (if (and (consp value) (wire-symbol= (first value) "OK"))
+                           (list :ok (second value))
+                           (list :abort (and (consp value) (second value)))))))))
         ("DEBUG"
          (let* ((state (parse-debugger-event conn form))
                 (old (find-if (lambda (d) (and (equal (debugger-state-thread d) (debugger-state-thread state))
@@ -339,7 +372,7 @@ prompt function."
          (setf notice (list :output (second form))))
         ("PING"
          (destructuring-bind (thread tag) (rest form)
-           (bt2:make-thread (lambda () (ignoring-wire-errors
+           (bt2:make-thread (lambda () (ignoring-wire-errors (conn "pong")
                                          (wire-send conn (list :emacs-pong thread tag))))
                             :name "repl pong")))
         ("READ-STRING"
@@ -372,6 +405,7 @@ prompt function."
            (setf (gethash id (wire-pending conn)) (list :abort message))))
         (t (push (make-instance 'repl-event :kind head :data (rest form)) (wire-events conn))))
       (bt2:condition-broadcast (wire-cv conn)))
+    (when late (wire-log :debug conn "late reply dropped" :request late))
     (when notice
       (notify-listener conn (first notice) (second notice)))))
 
@@ -407,6 +441,7 @@ and its reply is collected by WIRE-AWAIT after a restart."
         (let ((id (incf (wire-next-id conn))))
           (setf (gethash id (wire-pending conn)) (list :waiting))
           (values id (wire-debug-serial conn))))
+    (wire-log :debug conn "request" :request id :op (event-head form) :thread thread)
     (let ((sent nil))
       (unwind-protect
            (progn (wire-send conn (list :emacs-rex (if (eq thread t) (wire-request-form conn id form) form)
@@ -429,18 +464,23 @@ abandoned and its late reply is dropped; waiting on it again reclaims it."
   (let ((deadline (and timeout (deadline-after timeout)))
         (serial (or serial (bt2:with-lock-held ((wire-lock conn)) (wire-debug-serial conn))))
         (wait (list id (bt2:current-thread) thread))
-        (finished nil))
+        (start (get-internal-real-time))
+        (outcome nil))
     (bt2:with-lock-held ((wire-lock conn))
       (push wait (wire-waits conn))
       (when (eq (first (gethash id (wire-pending conn))) :abandoned)
         (setf (gethash id (wire-pending conn)) (list :waiting))))
     (unwind-protect
-         (multiple-value-prog1 (await-loop conn id deadline serial timeout resumed trigger)
-           (setf finished t))
+         (multiple-value-bind (status value) (await-loop conn id deadline serial timeout resumed trigger)
+           (setf outcome status)
+           (values status value))
       (bt2:with-lock-held ((wire-lock conn))
         (setf (wire-waits conn) (remove wait (wire-waits conn) :test #'eq))
-        (when (and (not finished) (eq (first (gethash id (wire-pending conn))) :waiting))
-          (setf (gethash id (wire-pending conn)) (list :abandoned)))))))
+        (when (and (not outcome) (eq (first (gethash id (wire-pending conn))) :waiting))
+          (setf (gethash id (wire-pending conn)) (list :abandoned))))
+      (wire-log :debug conn "request ended"
+                :request id :outcome (or outcome :abandoned)
+                :ms (round (* 1000 (- (get-internal-real-time) start)) internal-time-units-per-second)))))
 
 (defun wire-interrupt (conn thread)
   "Interrupt THREAD of the image; T is the server's newest request thread. → T"
@@ -511,14 +551,16 @@ NIL when it is not running or the image does not name its thread within SECONDS
         (case status
           (:closed (error 'repl-connection-error :message (or value "connection closed")))
           (:timeout
-           (restart-case (error 'repl-timeout :seconds timeout :request id)
-             (keep-waiting ()
-               :report "Keep waiting for the reply"
-               (setf deadline (and timeout (deadline-after timeout))))
-             (interrupt ()
-               :report "Interrupt the request in the image"
-               (interrupt-request conn id)
-               (setf deadline (and timeout (deadline-after timeout))))))
+           progn
+             (wire-log :debug conn "request timed out" :request id :seconds timeout)
+             (restart-case (error 'repl-timeout :seconds timeout :request id)
+               (keep-waiting ()
+                 :report "Keep waiting for the reply"
+                 (setf deadline (and timeout (deadline-after timeout))))
+               (interrupt ()
+                 :report "Interrupt the request in the image"
+                 (interrupt-request conn id)
+                 (setf deadline (and timeout (deadline-after timeout))))))
           (t (return (values status value))))))))
 
 (defun wire-call (conn form &key package (timeout *repl-timeout*))

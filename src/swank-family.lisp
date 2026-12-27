@@ -189,7 +189,7 @@ once, in the debugger's thread. No answer leaves :UNKNOWN. → STATE."
                                                                  collect (server-form conn "NTH-RESTART" (restart-info-index r)))))
                                       :thread (debugger-state-thread state) :timeout 10)
                           (and (eq status :ok) (listp value) value))
-                      (repl-error () nil))))
+                      (repl-error (e) (log-wire-error conn "question about restart arguments" e)))))
         (loop for r in restarts
               for a = (nth (restart-info-index r) answer)
               for kind = (if (consp a) (first a) a)
@@ -301,7 +301,7 @@ returned from a frame, #25) gives what the interrupted request returns next."
   ;; Slynk's connections always have listener streams; this is Swank's case.
   ;; Sent without waiting (no pending entry): its reply is dropped.
   (when (equal (wire-connection-rpc-package conn) "SWANK")
-    (ignoring-wire-errors
+    (ignoring-wire-errors (conn "input isolation")
       (wire-send conn (list :emacs-rex (isolate-input-form conn) "COMMON-LISP-USER" t
                             (bt2:with-lock-held ((wire-lock conn)) (incf (wire-next-id conn))))))))
 
@@ -829,7 +829,7 @@ tears the channel down; Slynk cannot tear down two at once (#100)."
   (let ((conn (repl-channel-connection channel)))
     (unless (repl-channel-closed-p channel)
       (setf (repl-channel-closed-p channel) t)
-      (ignoring-wire-errors
+      (ignoring-wire-errors (conn "channel teardown")
         (wire-send conn (list :emacs-channel-send (repl-channel-id channel) (list :teardown)))
         (await-channel-output-end channel))
       (bt2:with-lock-held ((wire-lock conn))
@@ -837,7 +837,7 @@ tears the channel down; Slynk cannot tear down two at once (#100)."
       ;; shut down only: the output thread is blocked reading and closes it
       (let ((socket (repl-channel-output-socket channel)))
         (when socket
-          (ignoring-wire-errors (usocket:socket-shutdown socket :io)))))
+          (ignoring-wire-errors (conn "channel output shutdown") (usocket:socket-shutdown socket :io)))))
     t))
 
 ;;; Capabilities
@@ -887,7 +887,7 @@ the image cannot say (closed, no server)."
         (setf (connection-image-implementation conn)
               (and (repl-connected-p conn)
                    (handler-case (connection-info-implementation (repl-connection-info conn))
-                     (repl-error () nil))))
+                     (repl-error (e) (log-wire-error conn "question about the image's Lisp" e)))))
         known)))
 
 (defmethod repl-capability-gaps ((conn swank-family-connection))
