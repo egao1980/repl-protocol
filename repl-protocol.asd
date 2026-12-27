@@ -22,6 +22,7 @@
   :pathname "src"
   :components ((:file "wire")
                (:file "connection")
+               (:file "image")
                (:file "source-file")
                (:file "swank-family")
                (:file "spawn")))
@@ -40,6 +41,7 @@
   :components ((:file "package")
                (:file "wire-test")
                (:file "connection-test")
+               (:file "image-test")
                (:file "spawn-test")
                (:file "timeout-test")
                (:file "capabilities-test")

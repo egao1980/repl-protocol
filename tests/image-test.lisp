@@ -1,0 +1,122 @@
+;;; A server package with what the support code uses of Swank and Slynk, and a
+;;; server that really evaluates requests, each in its own thread. The backends'
+;;; own tests run the same code in a real image.
+
+(defpackage #:repl-protocol/fake-image
+  (:use #:cl)
+  (:export #:*emacs-connection* #:*connection-closed-hook* #:init-inspector))
+
+(in-package #:repl-protocol/fake-image)
+
+(defvar *emacs-connection* nil)
+(defvar *connection-closed-hook* '())
+
+(defmacro with-buffer-syntax ((&optional package) &body body)
+  (declare (ignore package))
+  `(progn ,@body))
+
+(defun init-inspector (string)
+  (list :title (prin1-to-string (eval (read-from-string string))) :id 1 :content (list nil 0 0 0)))
+
+(in-package #:repl-protocol/tests)
+
+(defclass image-test-connection (swank-family-connection) ())
+
+(defmethod rpc-symbol ((conn image-test-connection) operation)
+  (ecase operation
+    (:init-inspector (wsym "REPL-PROTOCOL/FAKE-IMAGE" "INIT-INSPECTOR"))))
+
+(defun evaluate-request (stream lock connection form package id)
+  (let* ((value (handler-case
+                    (let ((repl-protocol/fake-image:*emacs-connection* connection)
+                          (*package* (find-package package)))
+                      (list :ok (eval (read-from-string (wire-form-string form)))))
+                  (error (e) (list :abort (princ-to-string e))))))
+    (bt2:with-lock-held (lock)
+      (write-message stream (list :return value id)))))
+
+(defun evaluating-server-loop (stream)
+  (let ((lock (bt2:make-lock)) (connection (list :connection)) (threads '()))
+    (loop for message = (handler-case (read-message stream)
+                          ((or repl-error stream-error) () nil))
+          while message
+          do (when (string= (symbol-name (first message)) "EMACS-REX")
+               (destructuring-bind (form package thread id) (rest message)
+                 (declare (ignore thread))
+                 (push (bt2:make-thread
+                        (lambda () (evaluate-request stream lock connection form package id))
+                        :name "fake image worker")
+                       threads))))
+    (mapc #'bt2:join-thread threads)
+    (dolist (hook repl-protocol/fake-image:*connection-closed-hook*) (funcall hook connection))))
+
+(defun call-with-evaluating-server (count function)
+  "Call FUNCTION with COUNT connections to one evaluating server."
+  (let* ((listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t :element-type '(unsigned-byte 8)))
+         (servers '())
+         (conns '()))
+    (unwind-protect
+         (progn
+           (dotimes (i count)
+             (push (open-wire-connection 'image-test-connection "127.0.0.1"
+                                         (usocket:get-local-port listener)
+                                         :rpc-package "REPL-PROTOCOL/FAKE-IMAGE")
+                   conns)
+             (let ((client (usocket:socket-accept listener)))
+               (push (bt2:make-thread
+                      (lambda ()
+                        (unwind-protect (evaluating-server-loop (usocket:socket-stream client))
+                          (handler-case (usocket:socket-close client)
+                            (stream-error () nil))))
+                      :name "evaluating server")
+                     servers)))
+           (apply function (reverse conns)))
+      (mapc #'wire-close conns)
+      (usocket:socket-close listener)
+      (mapc #'bt2:join-thread servers))))
+
+(defun kept-symbols ()
+  "Names of the results the fake image holds."
+  (let ((names '()))
+    (do-symbols (symbol '#:repl-protocol/fake-image names)
+      (when (eql 0 (search "REPL-PROTOCOL-RESULT-" (symbol-name symbol)))
+        (push (symbol-name symbol) names)))))
+
+(deftest evaluation-reads-like-a-repl
+  (call-with-evaluating-server
+   1
+   (lambda (conn)
+     (let ((r (repl-eval conn "(princ \"out\") (values 1 :two \"three\")")))
+       (ok (equal (eval-result-values r) '("1" ":TWO" "\"three\"")))
+       (ok (equal (eval-result-output r) "out")))
+     (ok (equal (eval-result-values (repl-eval conn "")) '()))
+     (ok (eval-result-aborted-p (repl-eval conn "(error \"no\")"))))))
+
+(deftest results-belong-to-their-connection
+  ;; #92: ids start at 1 on every connection
+  (call-with-evaluating-server
+   2
+   (lambda (one two)
+     (let ((first (repl-eval one "(list :from-one)"))
+           (second (repl-eval two "(list :from-two)")))
+       (ok (eql (eval-result-id first) (eval-result-id second)))
+       (ok (equal (inspector-view-title (repl-inspect-result one first)) "(:FROM-ONE)"))
+       (ok (equal (inspector-view-title (repl-inspect-result two second)) "(:FROM-TWO)"))))))
+
+(deftest image-keeps-the-last-results
+  ;; #92
+  (let ((*kept-results* 3))
+    (call-with-evaluating-server
+     1
+     (lambda (conn)
+       (let ((results (loop for i below 8 collect (repl-eval conn (format nil "(values ~D :b)" i)))))
+         (ok (= (length (kept-symbols)) 3))
+         (ok (equal (inspector-view-title (repl-inspect-result conn (sixth results))) "5"))
+         (ok (equal (inspector-view-title (repl-inspect-result conn (eighth results) 1)) ":B"))
+         (ok (signals (repl-inspect-result conn (fifth results)) 'repl-remote-error)))
+       (testing "an aborted evaluation keeps nothing"
+         (let ((aborted (repl-eval conn "(error \"no\")")))
+           (ok (= (length (kept-symbols)) 2))
+           (ok (signals (repl-inspect-result conn aborted) 'repl-remote-error))))))
+    (testing "a closed connection leaves nothing"
+      (ok (null (kept-symbols))))))

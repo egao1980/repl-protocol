@@ -21,7 +21,7 @@
                         (send (list :return (list :ok (list :pid 1 :lisp-implementation
                                                             (list :type (subseq op (length "CONNECTION-INFO-")) :version "1")))
                                     id)))
-                       ((string= op "PROGN")
+                       ((eq (third form) :eval)
                         ;; #38: a REPL-EVAL; its one value is the thread it was sent to.
                         ;; #54: code that calls ASDF comes back as it arrived
                         (let ((code (find-if (lambda (x) (and (stringp x) (eql 0 (search "(asdf:" x))))
@@ -431,7 +431,7 @@
 
 (defun fail-request (conn)
   "Enter the fake debugger the way REPL-EVAL does. → DEBUGGER-STATE."
-  (call-with-result conn (list (wsym "T" "FAIL")) #'repl-protocol::parse-eval-values :timeout 5))
+  (call-with-result conn (list (wsym "T" "FAIL")) (repl-protocol::eval-values-parser 1) :timeout 5))
 
 (deftest restart-with-arguments
   ;; #41: argument forms go to the restart; the resumed request's result comes back

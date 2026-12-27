@@ -309,7 +309,7 @@ that (#54)."
 --eval forms (strings) that start a server writing its port there. The image
 starts with SIGTTIN and SIGTTOU ignored (CALL-IGNORING-TTY-STOPS).
 → (values port process-handle log-path)."
-  (let* ((stamp (format nil "~36R" (random (expt 36 8) (make-random-state t))))
+  (let* ((stamp (random-token))
          (dir (uiop:temporary-directory))
          (port-file (merge-pathnames (format nil "repl-~A.port" stamp) dir))
          (log-file (merge-pathnames (format nil "repl-~A.log" stamp) dir))

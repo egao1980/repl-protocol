@@ -119,6 +119,7 @@
    #:repl-restart-frame
    #:repl-inspect
    #:repl-inspect-result
+   #:*kept-results*
    #:repl-inspect-part
    #:repl-inspector-action
    #:repl-inspector-pop

@@ -44,6 +44,10 @@ or :Y-OR-N-P (answer T or NIL). NIL is what SLIME sends for C-g: the image
 gets no value, so an interactive restart or prompt fails at once."))
   (:documentation "A REPL-CONNECTION over a framed socket wire (Swank/Slynk style): a reader thread, pending requests and debugger states."))
 
+(defun random-token ()
+  "Eight random letters and digits."
+  (format nil "~36,8,'0R" (random (expt 36 8) (make-random-state t))))
+
 (defun deadline-after (seconds)
   "The internal real time SECONDS from now, an integer. ABCL counts from the
 epoch: a float tick count there rounds to minutes."
