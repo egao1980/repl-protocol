@@ -26,10 +26,15 @@
 
 (deftest-parametrize unsafe-or-bad-syntax
     ((text)
+     ("")
+     (")")
      ("#.(error \"boom\")")
      ("#<OBJECT>")
      ("(unterminated")
-     ("\"open"))
+     ("( . 1)")
+     ("(1 . 2 3)")
+     ("\"open")
+     ("\"open\\"))
   (ok (signals (read-wire-form text) 'repl-protocol-error)))
 
 (deftest write-wire-forms
