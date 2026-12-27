@@ -348,14 +348,17 @@ the image drops to keep the last *KEPT-RESULTS*."
       (setf (connection-kept-results conn) (subseq ids 0 keep))
       (values id (nthcdr keep ids)))))
 
+(defun reply-text-limit ()
+  "Octets of text a reply may hold: room for its own syntax and notes on what was cut."
+  (max 0 (- *message-limit* 2000)))
+
 (defun eval-form (conn string)
   "→ (values form id): a server form that evaluates STRING (IMAGE-SUPPORT-CODE)
 and keeps its values for REPL-INSPECT-RESULT under ID."
   (multiple-value-bind (id forgotten) (note-evaluation conn)
     (values (image-call (connection-image-support conn) :eval (result-name conn id) string
                         (loop for old in forgotten collect (result-name conn old))
-                        ;; room for the reply's own syntax and notes on what was cut
-                        (max 0 (- *message-limit* 2000)))
+                        (reply-text-limit))
             id)))
 
 (defmethod repl-eval ((conn swank-family-connection) string &key package (timeout *repl-timeout*) thread)
@@ -465,24 +468,12 @@ readably as #A((n) BASE-CHAR . \"…\"), which other Lisps cannot read (#54)."
 (defmethod repl-frame-source ((conn swank-family-connection) frame)
   (parse-location (in-debugger conn (rpc conn :frame-source-location frame))))
 
-(defun frame-eval-form (conn frame string package)
-  "Server form: evaluate STRING in FRAME as the servers' own frame eval does
-(EVAL-IN-FRAME-AUX: same reader, package and SLDB variables on Swank and
-Slynk), printing each value with PRIN1. → list of printed values (#70)."
-  (let ((vals (wsym (wire-connection-rpc-package conn) "VALS")))
-    (server-form conn "EVAL-IN-FRAME-AUX" frame string package
-                 (cl-form "FUNCTION"
-                          (cl-form "LAMBDA" (list vals)
-                                   (cl-form "MAPCAR" (list (wsym "COMMON-LISP" "FUNCTION")
-                                                           (wsym "COMMON-LISP" "PRIN1-TO-STRING"))
-                                            vals))))))
-
 (defmethod repl-eval-in-frame ((conn swank-family-connection) frame string &key package)
   (require-capability conn :eval-in-frame 'repl-eval-in-frame)
-  ;; #68, #70: Swank's PPRINT-EVAL-STRING-IN-FRAME and Slynk's
-  ;; EVAL-STRING-IN-FRAME print differently (newlines, #x… radix echo, ", "):
-  ;; both now print each value with PRIN1, one per line
-  (let ((r (in-debugger conn (frame-eval-form conn frame string (or package "COMMON-LISP-USER"))
+  ;; #68, #70: Swank's and Slynk's own requests print differently; here each
+  ;; value is printed with PRIN1, one per line
+  (let ((r (in-debugger conn (image-call (connection-image-support conn) :frame (or package "COMMON-LISP-USER")
+                                         string frame (reply-text-limit))
                         :package package :follow t)))
     (if (listp r)
         (format nil "~{~A~^~%~}" r)

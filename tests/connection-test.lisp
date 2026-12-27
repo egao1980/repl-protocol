@@ -50,16 +50,16 @@
                         (send (list :return (list :abort "restarted") pending-debug))
                         (send (list :return (list :ok nil) id)))
                        ((or (string= op "RESTART-FRAME")
-                            (and (string= op "EVAL-IN-FRAME-AUX") (search "restart-frame" (third form))))
+                            (and (eq (third form) :frame) (search "restart-frame" (fifth form))))
                         ;; #25: the frame is re-entered: the request that asked aborts, the
                         ;; level closes, and the interrupted request goes on to its reply
                         (send (list :return (list :abort nil) id))
                         (send (list :debug-return 1 1 nil))
                         (send (list :return (list :ok (list "" (list "7") 1)) pending-debug)))
-                       ((string= op "EVAL-IN-FRAME-AUX")
+                       ((eq (third form) :frame)
                         ;; #70: (eval-in-frame-aux frame string package print); the print
                         ;; function's list of PRIN1 strings comes back
-                        (let ((code (third form)))
+                        (let ((code (fifth form)))
                           (when (search "defun" code)
                             ;; #26: a redefinition in the frame prints its warning, then returns the name
                             (send (list :write-string (format nil "WARNING: redefining COMMON-LISP-USER::F in DEFUN~%"))))

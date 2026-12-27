@@ -23,29 +23,36 @@ the server package RPC. WIRE-SYMBOLs in it stay."
 values of symbols interned in RPC, as INTERN and UNINTERN are safe between
 threads on every Lisp."
   `(lambda (op name &rest args)
-     (let ((home (find-package ,rpc)))
+     (let* ((home (find-package ,rpc))
+            ;; → (values text octets): STRING, cut when it takes more than LIMIT
+            ;; octets on the wire (UTF-8, \" and \\ escaped). OCTETS is a bound
+            (cut (lambda (string limit)
+                   (let ((length (length string)) (octets 0))
+                     (if (<= (* 4 length) limit)
+                         (values string (* 4 length))
+                         (dotimes (i length (values string octets))
+                           (let* ((char (char string i))
+                                  (code (char-code char))
+                                  (size (cond ((or (char= char #\") (char= char #\\)) 2)
+                                              ((< code 128) 1)
+                                              ((< code 2048) 2)
+                                              ((< code 65536) 3)
+                                              (t 4))))
+                             (when (> (+ octets size) limit)
+                               (return (values (format nil "~A~%[cut by repl-protocol: ~D of ~D characters]"
+                                                       (subseq string 0 i) i length)
+                                               octets)))
+                             (incf octets size)))))))
+            ;; → the STRINGS, at most LIMIT octets together
+            (cut-all (lambda (strings limit)
+                       (mapcar (lambda (string)
+                                 (multiple-value-bind (text octets) (funcall cut string limit)
+                                   (setq limit (max 0 (- limit octets)))
+                                   text))
+                               strings))))
        (flet ((forget (name)
                 (let ((symbol (find-symbol name home)))
-                  (when symbol (unintern symbol home))))
-              ;; → (values text octets): STRING, cut when it takes more than LIMIT
-              ;; octets on the wire (UTF-8, \" and \\ escaped). OCTETS is a bound
-              (cut (string limit)
-                (let ((length (length string)) (octets 0))
-                  (if (<= (* 4 length) limit)
-                      (values string (* 4 length))
-                      (dotimes (i length (values string octets))
-                        (let* ((char (char string i))
-                               (code (char-code char))
-                               (size (cond ((or (char= char #\") (char= char #\\)) 2)
-                                           ((< code 128) 1)
-                                           ((< code 2048) 2)
-                                           ((< code 65536) 3)
-                                           (t 4))))
-                          (when (> (+ octets size) limit)
-                            (return (values (format nil "~A~%[cut by repl-protocol: ~D of ~D characters]"
-                                                    (subseq string 0 i) i length)
-                                            octets)))
-                          (incf octets size)))))))
+                  (when symbol (unintern symbol home)))))
          (ecase op
            ;; NAME STRING FORGOTTEN LIMIT: evaluate STRING's forms in order, as a REPL
            ;; would (an IN-PACKAGE applies to the forms after it), and keep the last
@@ -72,17 +79,20 @@ threads on every Lisp."
                          (setq vals (mapcar #'prin1-to-string vals)))
                        (setq done t)
                        (multiple-value-bind (output octets)
-                           (cut (get-output-stream-string out)
-                                (max (floor limit 2)
-                                     (- limit (* 4 (reduce #'+ vals :key #'length)))))
-                         (decf limit octets)
-                         (list output
-                               (mapcar (lambda (value)
-                                         (multiple-value-bind (text octets) (cut value limit)
-                                           (setq limit (max 0 (- limit octets)))
-                                           text))
-                                       vals))))
+                           (funcall cut (get-output-stream-string out)
+                                    (max (floor limit 2)
+                                         (- limit (* 4 (reduce #'+ vals :key #'length)))))
+                         (list output (funcall cut-all vals (- limit octets)))))
                   (unless done (forget name))))))
+           ;; NAME (a package) STRING FRAME LIMIT: the printed values of the form in
+           ;; STRING, evaluated in FRAME (#72: EVAL-IN-FRAME is the servers' interface
+           ;; to each Lisp)
+           (:frame
+            (destructuring-bind (string frame limit) args
+              (let ((vals (multiple-value-list
+                           (eval-in-frame (with-buffer-syntax (name) (read-from-string string)) frame))))
+                (with-buffer-syntax (name)
+                  (funcall cut-all (mapcar #'prin1-to-string vals) limit)))))
            ;; NAME FORM: evaluate FORM; meanwhile NAME's value is this thread's id (#93)
            (:run
             (let ((symbol (intern name home)))
