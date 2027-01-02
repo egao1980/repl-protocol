@@ -1,5 +1,5 @@
 (defsystem "repl-protocol"
-  :version "0.19.0"
+  :version "0.20.0"
   :description "CLOS protocol for a session with a live runtime (Lisp image, Python, JavaScript, shell): eval, debugger, inspector, look-up, trace, capabilities"
   :author "Nikolai Matiushev"
   :license "MIT"

@@ -254,7 +254,8 @@
    #:repl-save-error-image-running-p
    #:repl-save-error-log
    #:server-loader-forms
-   #:*image-launcher*))
+   #:*image-launcher*
+   #:repl-close-listener))
 
 #+sbcl
 (eval-when (:compile-toplevel :load-toplevel :execute)
