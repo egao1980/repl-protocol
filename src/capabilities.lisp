@@ -59,7 +59,8 @@
     (:kill-thread "Stop one of them" repl-kill-thread)
     (:channels "Several REPLs on one connection" repl-open-channel)
     (:image-events "Code in the image sends the client events" repl-image-events)
-    (:save-image "Write the image to a file that starts again" repl-save-image))
+    (:save-image "Write the image to a file that starts again" repl-save-image)
+    (:close-listener "The runtime can stop taking connections" repl-close-listener))
   "Known capabilities: (KEYWORD DESCRIPTION . OPERATIONS). OPERATIONS are the
 protocol functions that need the capability; a capability without operations
 describes behaviour.")
@@ -155,5 +156,7 @@ keys), :NONE, or the number of optional parameters."
 (define-unsupported repl-image-events 0 :none)
 
 (define-unsupported repl-save-image 1)
+
+(define-unsupported repl-close-listener 0)
 
 (defmethod repl-indentation ((connection repl-connection)) '())

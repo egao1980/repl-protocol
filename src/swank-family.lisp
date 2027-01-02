@@ -661,6 +661,26 @@ caller's debugger depth is as before."
 (defmethod repl-kill-thread ((conn swank-family-connection) index)
   (lookup-call conn (rpc conn :kill-thread index)))
 
+(defun listening-p (host port)
+  "Does somebody take a TCP connection at HOST:PORT?"
+  (handler-case
+      (progn (usocket:socket-close (usocket:socket-connect host port)) t)
+    (usocket:socket-error () nil)))
+
+(defmethod repl-close-listener ((conn swank-family-connection) &key (timeout 10))
+  (let ((host (wire-host conn)) (port (wire-port conn))
+        (deadline (deadline-after timeout)))
+    (when (listening-p host port)
+      (wire-call conn (server-form conn "STOP-SERVER" port) :timeout timeout)
+      ;; Slynk answers before its sentinel thread has closed the socket
+      (loop while (listening-p host port)
+            do (when (> (get-internal-real-time) deadline)
+                 (error 'repl-connection-error
+                        :message (format nil "the image still listens on port ~D after ~D s"
+                                         port timeout)))
+               (sleep 0.05))
+      t)))
+
 ;;; Channels (Slynk mrepl)
 
 (defun prompt-message-p (message)
@@ -865,7 +885,7 @@ tears the channel down; Slynk cannot tear down two at once (#100)."
     :describe :documentation :arglist :completions :apropos :find-definitions
     :xref :macroexpand
     :trace-function
-    :threads :kill-thread :image-events :save-image))
+    :threads :kill-thread :image-events :save-image :close-listener))
 
 (defparameter *stepping-implementations* '("SBCL" "Miser")
   "Images whose Swank / Slynk backend steps (SLDB-STEP-INTO and the rest). In

@@ -292,7 +292,8 @@ RUN-CAPABILITY-CONFORMANCE; needs :CONCURRENT."
     (:kill-thread ,(lambda () (repl-kill-thread conn 0)))
     (:channels ,(lambda () (repl-open-channel conn)))
     (:image-events ,(lambda () (repl-image-events conn)))
-    (:save-image ,(lambda () (repl-save-image conn "conformance-none")))))
+    (:save-image ,(lambda () (repl-save-image conn "conformance-none")))
+    (:close-listener ,(lambda () (repl-close-listener conn)))))
 
 (defun call-with-unit-directory (function)
   "Call FUNCTION with a fresh directory, deleted afterwards."
@@ -1099,7 +1100,16 @@ frame 0, else (no :EVAL-IN-FRAME, #40) in OUTER's thread."
                         (ok (equal (eval-result-values (repl-channel-eval channel "(+ 1 1)")) '("2")))))
                  (repl-close-channel other)))
           (repl-close-channel channel))
-        (ok (repl-channel-closed-p channel))))))
+        (ok (repl-channel-closed-p channel)))))
+  (when (repl-capability-p conn :close-listener)
+    ;; #114, last: a lost connection cannot be made again
+    (testing "the listener closes and the connection goes on"
+      (ok (eq t (repl-close-listener conn)))
+      (ok (null (repl-close-listener conn)) "nothing listens any more")
+      (ok (equal (eval-result-values (repl-eval conn "(+ 20 22)")) '("42")))
+      (let ((state (repl-eval conn "(error \"still debugged\")")))
+        (ok (typep state 'debugger-state))
+        (abort-debugger conn)))))
 
 (defun run-save-conformance (backend &rest options)
   "Rove checks for REPL-SAVE-IMAGE (#108) on images that BACKEND spawns with OPTIONS

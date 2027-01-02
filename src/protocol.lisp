@@ -62,6 +62,13 @@ Signals REPL-SAVE-ERROR, which says whether the image still runs: it does when i
 is in the debugger or the file cannot be written. An image that has not saved and
 ended within TIMEOUT seconds is stopped."))
 
+(defgeneric repl-close-listener (connection &key timeout)
+  (:documentation "Have CONNECTION's image take no further connection. CONNECTION and the
+others that are open go on. → T once a connect is refused, NIL when nothing listened.
+A server of the Swank family asks nobody who they are, and its port is open to every process
+of the machine: close it when the image may do what its neighbours may not. A connection
+that is lost after that cannot be made again. TIMEOUT (seconds) over: REPL-CONNECTION-ERROR."))
+
 (defgeneric repl-connected-p (connection) (:documentation "True while CONNECTION's wire is open."))
 
 (defgeneric repl-concurrent-p (connection)
