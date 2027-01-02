@@ -314,17 +314,33 @@ it prints readably as #A((n) BASE-CHAR . \"…\"): other Lisps cannot read
 that (#54)."
   (coerce string '(simple-array character (*))))
 
+(defun launch-with-process-protocol (argv &key output directory env)
+  "The default *IMAGE-LAUNCHER*: a child of this process, output and error output in the
+file OUTPUT."
+  (process-protocol:launch
+   argv :output output :error :output :directory directory :env env
+   ;; KILL-IMAGE must also reach a launcher's child.
+   :process-group (not (null (process-protocol:supports-p :process-group)))))
+
+(defvar *image-launcher* 'launch-with-process-protocol
+  "Who starts the process of an image (REPL-SPAWN of the Swank family). A function of the
+argv, a list of strings, and the keywords OUTPUT (the log file of the image), DIRECTORY and
+ENV (as PROCESS-PROTOCOL:LAUNCH takes it). It returns at once with a handle that has
+methods on PROCESS-PROTOCOL's PROCESS-ALIVE-P, PROCESS-PID and PROCESS-KILL; killing takes
+the descendants too. An error in it is a REPL-SPAWN-ERROR with that cause.
+
+Bind it around REPL-SPAWN when something else owns the processes, such as a supervisor. A
+launcher that keeps the output elsewhere leaves OUTPUT out: REPL-SPAWN-ERROR-LOG is NIL then.
+REPL-DISCONNECT :KILL T stops the process through the handle.")
+
 (defun launch-image-process (command forms log-file directory env)
   (let ((cmd (image-command command (startup-forms forms))))
     (handler-case
         (call-ignoring-tty-stops
          (lambda ()
-           (process-protocol:launch
-            cmd :output log-file :error :output
-            :directory directory :env (image-environment cmd env)
-            ;; KILL-IMAGE must also reach a launcher's child.
-            :process-group (not (null (process-protocol:supports-p :process-group))))))
-      ((or process-protocol:process-error file-error simple-error) (cause)
+           (funcall *image-launcher* cmd :output log-file :directory directory
+                                         :env (image-environment cmd env))))
+      (error (cause)
         (error 'repl-spawn-error :message (format nil "cannot run ~{~A~^ ~}" command)
                                  :cause cause)))))
 

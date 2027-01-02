@@ -253,7 +253,8 @@
    #:repl-save-error-message
    #:repl-save-error-image-running-p
    #:repl-save-error-log
-   #:server-loader-forms))
+   #:server-loader-forms
+   #:*image-launcher*))
 
 #+sbcl
 (eval-when (:compile-toplevel :load-toplevel :execute)
